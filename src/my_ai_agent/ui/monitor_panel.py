@@ -1,0 +1,318 @@
+"""Model status bar (top of the chat) and the vertical live-monitoring sidebar (beside the chat)."""
+from __future__ import annotations
+
+from collections import deque
+
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import (
+    QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+)
+
+SIDEBAR_WIDTH = 340
+
+PANEL_STYLE = """
+    QFrame#modelBar { background: #1d1f24; border: 1px solid #2b2e35; border-radius: 12px; }
+    QLabel#modelChip { color: #e0ecff; font-weight: 700; font-size: 13px; }
+    QLabel#routeNote { color: #fcd34d; font-weight: 600; }
+    QLabel#netDot[state="ok"] { color: #34d399; } QLabel#netDot[state="down"] { color: #f87171; }
+    QLabel#netDot[state="unknown"] { color: #94a3b8; }
+    QPushButton#monitorToggle { padding: 5px 14px; background: #23252b; border-radius: 14px; }
+    QPushButton#monitorToggle:checked { background: #3d74e0; border-color: #3b82f6; color: white; }
+
+    QPushButton#devModeButton { padding: 8px 14px; background: #23252b; border-radius: 10px; }
+    QPushButton#devModeButton:checked { background: #7c3aed; border-color: #a78bfa; color: white; font-weight: 700; }
+    QFrame#modelBar QLabel, QFrame#monitorPanel QLabel, QWidget#monitorContent, QWidget#gaugeBox { background: transparent; }
+    QFrame#monitorPanel { background: #1a1b1f; border: 1px solid #2b2e35; border-radius: 14px; }
+    QLabel#panelTitle { color: #f1f5f9; font-size: 14px; font-weight: 700; }
+    QScrollArea#monitorScroll, QScrollArea#monitorScroll > QWidget > QWidget { background: transparent; border: 0; }
+    QFrame#card { background: #1d1f24; border: 1px solid #2b2e35; border-radius: 12px; }
+    QLabel#cardTitle { color: #b9bcc4; font-size: 11px; font-weight: 700; }
+    QLabel#metricName { color: #8b8e96; font-size: 10px; }
+    QLabel#metricValue { color: #e6edf7; font-size: 12px; }
+    QLabel#bigValue { color: #f8fafc; font-size: 16px; font-weight: 700; font-family: Consolas, "Cascadia Mono", monospace; }
+    QLabel#bigValue[compact="true"] { font-size: 12px; font-weight: 400; font-family: inherit; color: #b4b7bf; }
+    QLabel#detail { color: #8b8e96; font-size: 10px; }
+    QLabel#gaugeName { color: #b4b7bf; font-size: 11px; }
+    QLabel#gaugeValue { color: #f1f5f9; font-size: 11px; font-weight: 700; }
+    QLabel#pill { border-radius: 9px; padding: 3px 10px; font-weight: 700; font-size: 11px; }
+    QLabel#pill[tone="ok"] { background: #12352f; color: #6ee7b7; border: 1px solid #20594b; }
+    QLabel#pill[tone="warn"] { background: #3b2f12; color: #fcd34d; border: 1px solid #6b5518; }
+    QLabel#pill[tone="bad"] { background: #3d1d25; color: #fda4af; border: 1px solid #7a3340; }
+    QLabel#pill[tone="info"] { background: #14304f; color: #b9bcc4; border: 1px solid #3d74e0; }
+    QLabel#pill[tone="muted"] { background: #1b2638; color: #a0a3ab; border: 1px solid #33363e; }
+    QProgressBar#gauge { background: #0c1422; border: 0; border-radius: 4px; max-height: 8px; min-height: 8px; }
+    QProgressBar#gauge::chunk { border-radius: 4px; background: #34d399; }
+    QProgressBar#gauge[level="warn"]::chunk { background: #fbbf24; }
+    QProgressBar#gauge[level="bad"]::chunk { background: #f87171; }
+"""
+
+# Cards and their metric keys, in display order. Keys are shared with monitoring.formatting.
+CARDS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
+    ("اتصال", (("internet", "وضعیت اینترنت"), ("speed", "سرعت دریافت / ارسال"))),
+    ("هویت شبکه", (("ip_public", "IP عمومی"), ("country_isp", "کشور و ISP خروجی"),
+                   ("ip_local", "IP داخلی"), ("vpn", "VPN / تونل / پروکسی"))),
+    ("سخت‌افزار", (("cpu_ram", "جزئیات"), ("gpu", "کارت گرافیک"))),
+    ("مدل‌ها و سرویس‌ها", (("agent", "وضعیت Agent"), ("ollama", "Ollama"), ("cooldown", "Providerهای در استراحت"))),
+    ("مصرف", (("tokens", "توکن‌ها"), ("rate_limit", "محدودیت API"))),
+)
+_PILL_KEYS = {"internet", "vpn", "agent", "ollama", "cooldown"}
+_INLINE_KEYS = {"internet", "speed", "ip_local", "vpn", "ollama"}   # short values share a line with their caption
+_DETAIL_KEYS = {"cpu_ram", "gpu"}                                           # small caption lines under the gauges
+
+
+class ModelStatusBar(QFrame):
+    toggle_requested = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("modelBar")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(14, 7, 14, 7)
+        self.net_dot = QLabel("●")
+        self.net_dot.setObjectName("netDot")
+        self.net_dot.setProperty("state", "unknown")
+        self.model_label = QLabel("—")
+        self.model_label.setObjectName("modelChip")
+        self.route_label = QLabel("")
+        self.route_label.setObjectName("routeNote")
+        self.toggle_button = QPushButton("پایش")
+        self.toggle_button.setObjectName("monitorToggle")
+        self.toggle_button.setCheckable(True)
+        self.toggle_button.setToolTip("نمایش / پنهان‌کردن نوار پایش زنده")
+        self.toggle_button.clicked.connect(self.toggle_requested)
+        layout.addWidget(self.net_dot)
+        layout.addWidget(self.model_label)
+        layout.addWidget(self.route_label, 1)
+        layout.addWidget(self.toggle_button)
+
+    def set_model(self, provider: str, model: str) -> None:
+        self.model_label.setText(f"{provider} · {model}")
+
+    def set_route_note(self, text: str) -> None:
+        self.route_label.setText(text)
+
+    def set_network(self, online: bool | None) -> None:
+        state = "unknown" if online is None else ("ok" if online else "down")
+        self.net_dot.setProperty("state", state)
+        self.net_dot.setToolTip({"ok": "اینترنت متصل است", "down": "اینترنت قطع است"}.get(state, "در حال بررسی"))
+        _repolish(self.net_dot)
+
+    def set_expanded(self, expanded: bool) -> None:
+        self.toggle_button.setChecked(expanded)
+
+
+def _repolish(widget: QWidget) -> None:
+    widget.style().unpolish(widget)
+    widget.style().polish(widget)
+
+
+class Sparkline(QWidget):
+    """Tiny area chart of the recent download speed."""
+
+    def __init__(self, capacity: int = 60) -> None:
+        super().__init__()
+        self._values: deque[float] = deque(maxlen=capacity)
+        self.setMinimumHeight(40)
+        self.setMaximumHeight(40)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def push(self, value: float | None) -> None:
+        if value is not None:
+            self._values.append(max(0.0, float(value)))
+            self.update()
+
+    def values(self) -> list[float]:
+        return list(self._values)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(2, 4, -2, -2)
+        painter.setPen(QPen(QColor("#22314a"), 1))
+        painter.drawLine(rect.bottomLeft(), rect.bottomRight())
+        if len(self._values) < 2:
+            return
+        peak = max(max(self._values), 1024.0)
+        step = rect.width() / (self._values.maxlen - 1)
+        offset = rect.width() - step * (len(self._values) - 1)
+        points = [QPointF(rect.left() + offset + i * step, rect.bottom() - (v / peak) * rect.height())
+                  for i, v in enumerate(self._values)]
+        line = QPainterPath(points[0])
+        for point in points[1:]:
+            line.lineTo(point)
+        fill = QPainterPath(line)
+        fill.lineTo(points[-1].x(), rect.bottom())
+        fill.lineTo(points[0].x(), rect.bottom())
+        gradient = QLinearGradient(0, rect.top(), 0, rect.bottom())
+        gradient.setColorAt(0, QColor(59, 130, 246, 120))
+        gradient.setColorAt(1, QColor(59, 130, 246, 8))
+        painter.fillPath(fill, gradient)
+        painter.setPen(QPen(QColor("#60a5fa"), 1.6))
+        painter.drawPath(line)
+
+
+class _Card(QFrame):
+    def __init__(self, title: str) -> None:
+        super().__init__()
+        self.setObjectName("card")
+        self.body = QVBoxLayout(self)
+        self.body.setContentsMargins(12, 9, 12, 10)
+        self.body.setSpacing(5)
+        heading = QLabel(title)
+        heading.setObjectName("cardTitle")
+        self.body.addWidget(heading)
+
+
+class _Gauge(QWidget):
+    def __init__(self, name: str) -> None:
+        super().__init__()
+        self.setObjectName("gaugeBox")
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(2)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        self.name = QLabel(name)
+        self.name.setObjectName("gaugeName")
+        self.value = QLabel("—")
+        self.value.setObjectName("gaugeValue")
+        row.addWidget(self.name)
+        row.addStretch(1)
+        row.addWidget(self.value)
+        self.bar = QProgressBar()
+        self.bar.setObjectName("gauge")
+        self.bar.setRange(0, 100)
+        self.bar.setTextVisible(False)
+        self.bar.setProperty("level", "ok")
+        outer.addLayout(row)
+        outer.addWidget(self.bar)
+
+    def set_value(self, percent: float | None) -> None:
+        if percent is None:
+            self.value.setText("—")
+            self.bar.setValue(0)
+            return
+        percent = max(0.0, min(100.0, percent))
+        self.value.setText(f"{percent:.0f}%")
+        self.bar.setValue(int(round(percent)))
+        self.bar.setProperty("level", "ok" if percent < 70 else "warn" if percent < 90 else "bad")
+        _repolish(self.bar)
+
+
+class MonitorPanel(QFrame):
+    """Vertical sidebar of cards. Text is word-wrapped and the column scrolls, so nothing is clipped."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("monitorPanel")
+        self.setFixedWidth(SIDEBAR_WIDTH)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(10, 10, 10, 10)
+        outer.setSpacing(8)
+        title = QLabel("پایش زنده")
+        title.setObjectName("panelTitle")
+        outer.addWidget(title)
+
+        scroll = QScrollArea()
+        scroll.setObjectName("monitorScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        content = QWidget()
+        content.setObjectName("monitorContent")
+        column = QVBoxLayout(content)
+        column.setContentsMargins(0, 0, 4, 0)
+        column.setSpacing(10)
+        self._values: dict[str, QLabel] = {}
+        self.sparkline = Sparkline()
+        self.cpu_gauge, self.ram_gauge = _Gauge("پردازنده (CPU)"), _Gauge("حافظه (RAM)")
+        self.gpu_gauge, self.vram_gauge = _Gauge("کارت گرافیک (GPU)"), _Gauge("حافظه گرافیک (VRAM)")
+        for card_title, rows in CARDS:
+            card = _Card(card_title)
+            if card_title == "سخت‌افزار":
+                for gauge in (self.cpu_gauge, self.ram_gauge, self.gpu_gauge, self.vram_gauge):
+                    card.body.addWidget(gauge)
+            for key, name in rows:
+                if key in _DETAIL_KEYS:
+                    label = QLabel("—")
+                    label.setObjectName("detail")
+                else:
+                    label = QLabel("—")
+                    label.setObjectName("pill" if key in _PILL_KEYS else "bigValue" if key == "ip_public" else "metricValue")
+                label.setWordWrap(True)
+                label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                if key in _PILL_KEYS:
+                    label.setProperty("tone", "muted")
+                    label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                self._values[key] = label
+                if key in _DETAIL_KEYS:
+                    card.body.addWidget(label)
+                    continue
+                caption = QLabel(name)
+                caption.setObjectName("metricName")
+                if key in _INLINE_KEYS:
+                    row = QHBoxLayout()
+                    row.setContentsMargins(0, 0, 0, 0)
+                    row.addWidget(caption)
+                    row.addStretch(1)
+                    label.setWordWrap(False)
+                    label.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+                    row.addWidget(label)
+                    card.body.addLayout(row)
+                else:
+                    card.body.addWidget(caption)
+                    card.body.addWidget(label)
+                if key == "speed":
+                    card.body.addWidget(self.sparkline)
+            column.addWidget(card)
+        column.addStretch(1)
+        scroll.setWidget(content)
+        outer.addWidget(scroll, 1)
+
+        actions = QHBoxLayout()
+        self.refresh_button = QPushButton("بررسی دوباره")
+        self.history_button = QPushButton("تاریخچهٔ درخواست‌ها")
+        actions.addWidget(self.refresh_button)
+        actions.addWidget(self.history_button)
+        outer.addLayout(actions)
+
+    # ------------------------------------------------------------------ updates
+    @staticmethod
+    def _tone(key: str, text: str) -> str:
+        if key == "internet":
+            return "ok" if text.startswith("متصل") else "bad" if text == "قطع" else "muted"
+        if key == "vpn":
+            return "info" if "فعال" in text else "muted"
+        if key == "agent":
+            return "muted" if text == "بیکار" else "warn" if "تأیید" in text else "info"
+        if key == "ollama":
+            return "ok" if text.startswith("فعال") else "warn" if "نصب" in text else "muted"
+        if key == "cooldown":
+            return "warn" if "ثانیه" in text else "muted"
+        return "muted"
+
+    def update_values(self, values: dict[str, str]) -> None:
+        for key, label in self._values.items():
+            if key in values:
+                label.setText(values[key])
+                if key == "ip_public":
+                    compact = not any(ch.isdigit() for ch in values[key])
+                    if label.property("compact") != compact:
+                        label.setProperty("compact", compact)
+                        _repolish(label)
+                if key in _PILL_KEYS:
+                    tone = self._tone(key, values[key])
+                    if label.property("tone") != tone:
+                        label.setProperty("tone", tone)
+                        _repolish(label)
+        if "vpn_detail" in values:
+            self._values["vpn"].setToolTip(values["vpn_detail"])
+
+    def update_gauges(self, *, cpu: float | None, ram: float | None, gpu: float | None,
+                      vram: float | None, down_bps: float | None) -> None:
+        self.cpu_gauge.set_value(cpu)
+        self.ram_gauge.set_value(ram)
+        self.gpu_gauge.set_value(gpu)
+        self.vram_gauge.set_value(vram)
+        self.sparkline.push(down_bps)

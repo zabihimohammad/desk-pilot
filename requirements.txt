@@ -1,0 +1,8 @@
+pydantic>=2.7
+PySide6-Essentials>=6.7
+keyring>=25.2
+markdown-it-py>=3.0
+matplotlib>=3.8
+psutil>=5.9
+pytest>=8.0
+pypdf>=5.0
