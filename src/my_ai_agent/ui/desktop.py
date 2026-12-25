@@ -48,13 +48,14 @@ from my_ai_agent.ui.upgrade_panel import UpgradePanel, UpgradeReviewDialog
 from my_ai_agent.ui.accounts_settings import AccountsWidget
 from my_ai_agent.ui.routing_settings import RequestHistoryDialog, RoutingSettingsWidget
 from my_ai_agent.infrastructure.providers.http_providers import (
-    CerebrasProvider, CustomOpenAIProvider, GeminiProvider, GroqProvider,
-    MistralProvider, NvidiaProvider, OpenRouterProvider, VaayaProvider,
+    AiHordeProvider, CerebrasProvider, CustomOpenAIProvider, FreeLLMPoolProvider,
+    GeminiProvider, GroqProvider, MistralProvider, NvidiaProvider,
+    OpenRouterProvider, PollinationsProvider, VaayaProvider,
 )
 from my_ai_agent.infrastructure.providers.ollama_provider import OllamaProvider
 from my_ai_agent.ui.chat_renderer import render_markdown
 from my_ai_agent.infrastructure.credentials import (
-    CredentialStore, CredentialStoreError, parse_legacy_env,
+    KEYLESS_PROVIDERS, CredentialStore, CredentialStoreError, parse_legacy_env,
 )
 
 
@@ -164,12 +165,15 @@ class AgentWorker(QObject):
                           + "\n".join(chat_models)
                           + "\n\nمدل‌های صوتی/حفاظتی از فهرست انتخاب پیش‌فرض کنار گذاشته شدند.")
                 self.diagnostic_ok.emit(result)
-            elif self.provider_name in {"Vaaya", "Cerebras", "NVIDIA", "Mistral"}:
+            elif self.provider_name in {"Vaaya", "Cerebras", "NVIDIA", "Mistral", "FreeLLMPool", "Pollinations", "AI Horde"}:
                 cls = {
                     "Vaaya": VaayaProvider,
                     "Cerebras": CerebrasProvider,
                     "NVIDIA": NvidiaProvider,
                     "Mistral": MistralProvider,
+                    "FreeLLMPool": FreeLLMPoolProvider,
+                    "Pollinations": PollinationsProvider,
+                    "AI Horde": AiHordeProvider,
                 }[self.provider_name]
                 provider = cls(api_key=self.api_key)
                 models = provider.list_models()
@@ -243,6 +247,12 @@ class AgentWorker(QObject):
             provider = NvidiaProvider(api_key=api_key)
         elif key == "mistral":
             provider = MistralProvider(api_key=api_key)
+        elif key == "freellmpool":
+            provider = FreeLLMPoolProvider(api_key=api_key or "local")
+        elif key == "pollinations":
+            provider = PollinationsProvider(api_key=api_key)
+        elif key in {"aihorde", "ai horde"}:
+            provider = AiHordeProvider(api_key=api_key or "0000000000")
         elif key == "openrouter":
             provider = OpenRouterProvider(api_key=api_key)
         elif key == "custom":
@@ -431,6 +441,9 @@ class MainWindow(QMainWindow):
             "Mistral": [MistralProvider.DEFAULT_MODEL],
             "Vaaya": [VaayaProvider.DEFAULT_MODEL],
             "OpenRouter": [OpenRouterProvider.DEFAULT_MODEL],
+            "FreeLLMPool": list(FreeLLMPoolProvider.CHAT_MODEL_PREFERENCES),
+            "Pollinations": list(PollinationsProvider.CHAT_MODEL_PREFERENCES),
+            "AI Horde": list(AiHordeProvider.CHAT_MODEL_PREFERENCES),
             "Custom": [CustomOpenAIProvider.DEFAULT_MODEL],
             "Ollama": [OllamaProvider.DEFAULT_MODEL],
         }
@@ -495,7 +508,10 @@ class MainWindow(QMainWindow):
         settings.setVerticalSpacing(8)
 
         self.provider_combo = QComboBox()
-        self.provider_combo.addItems(["Groq", "Gemini", "Cerebras", "NVIDIA", "Mistral", "Vaaya", "OpenRouter", "Custom", "Ollama"])
+        self.provider_combo.addItems([
+            "Groq", "Gemini", "Cerebras", "NVIDIA", "Mistral", "Vaaya",
+            "OpenRouter", "FreeLLMPool", "Pollinations", "AI Horde", "Custom", "Ollama",
+        ])
         self.provider_combo.currentTextChanged.connect(self._provider_changed)
         self.model_edit = QComboBox()
         self.model_edit.setEditable(True)
@@ -626,6 +642,8 @@ class MainWindow(QMainWindow):
 
         self.model_bar = ModelStatusBar()
         self.model_bar.toggle_requested.connect(self._toggle_monitor_panel)
+        self.model_bar.provider_selected.connect(self.provider_combo.setCurrentText)
+        self.model_bar.model_selected.connect(self.model_edit.setCurrentText)
         bar_row = QHBoxLayout()
         bar_row.setSpacing(6)
         bar_row.addWidget(self.model_bar, 1)
@@ -758,7 +776,10 @@ class MainWindow(QMainWindow):
         autonomy_grid.addWidget(self.planner_enable_check, 2, 0, 1, 2)
         self.planner_provider_combo = QComboBox()
         self.planner_provider_combo.setMinimumHeight(34)
-        self.planner_provider_combo.addItems(["Groq", "Gemini", "Cerebras", "NVIDIA", "Mistral", "Vaaya", "OpenRouter", "Custom", "Ollama"])
+        self.planner_provider_combo.addItems([
+            "Groq", "Gemini", "Cerebras", "NVIDIA", "Mistral", "Vaaya",
+            "OpenRouter", "FreeLLMPool", "Pollinations", "AI Horde", "Custom", "Ollama",
+        ])
         self.planner_provider_combo.currentTextChanged.connect(lambda t: self._settings.setValue("planner/provider", t))
         autonomy_grid.addWidget(self.planner_provider_combo, 2, 2)
         self.planner_model_edit = QLineEdit()
@@ -1049,6 +1070,9 @@ class MainWindow(QMainWindow):
                          "Mistral": MistralProvider.DEFAULT_MODEL,
                          "Vaaya": VaayaProvider.DEFAULT_MODEL,
                          "OpenRouter": OpenRouterProvider.DEFAULT_MODEL,
+                         "FreeLLMPool": FreeLLMPoolProvider.DEFAULT_MODEL,
+                         "Pollinations": PollinationsProvider.DEFAULT_MODEL,
+                         "AI Horde": AiHordeProvider.DEFAULT_MODEL,
                          "Custom": CustomOpenAIProvider.DEFAULT_MODEL,
                          "Ollama": OllamaProvider.DEFAULT_MODEL}.get(name, GroqProvider.DEFAULT_MODEL)
         saved_model = self._settings.value(f"model/{name.casefold()}", default_model, type=str)
@@ -1065,6 +1089,9 @@ class MainWindow(QMainWindow):
             else CerebrasProvider.preferred_chat_model(models) if name == "Cerebras"
             else NvidiaProvider.preferred_chat_model(models) if name == "NVIDIA"
             else MistralProvider.preferred_chat_model(models) if name == "Mistral"
+            else FreeLLMPoolProvider.preferred_chat_model(models) if name == "FreeLLMPool"
+            else PollinationsProvider.preferred_chat_model(models) if name == "Pollinations"
+            else AiHordeProvider.preferred_chat_model(models) if name == "AI Horde"
             else VaayaProvider.preferred_chat_model(models) if name == "Vaaya"
             else OpenRouterProvider.preferred_chat_model(models) if name == "OpenRouter"
             else CustomOpenAIProvider.preferred_chat_model(models) if name == "Custom"
@@ -1075,9 +1102,9 @@ class MainWindow(QMainWindow):
         self.model_edit.blockSignals(False)
         self._settings.setValue("provider", name)
         self._update_model_bar()
-        local_mode = name == "Ollama"
+        local_mode = name in KEYLESS_PROVIDERS
         self.api_key_edit.setEnabled(not local_mode)
-        self.api_key_edit.setPlaceholderText("برای Ollama کلید لازم نیست" if local_mode else "کلید API؛ به‌صورت امن در Windows Credential Manager ذخیره می‌شود")
+        self.api_key_edit.setPlaceholderText(f"برای {name} کلید API لازم نیست" if local_mode else "کلید API؛ به‌صورت امن در Windows Credential Manager ذخیره می‌شود")
         self.save_key_button.setEnabled(not local_mode)
         self.import_key_button.setEnabled(not local_mode)
         self._load_saved_key()
@@ -1090,7 +1117,7 @@ class MainWindow(QMainWindow):
 
     def _restore_preferences(self) -> None:
         provider = self._settings.value("provider", "Groq", type=str)
-        if provider not in {"Groq", "Gemini", "Cerebras", "NVIDIA", "Mistral", "Vaaya", "OpenRouter", "Custom", "Ollama"}:
+        if provider not in {"Groq", "Gemini", "Cerebras", "NVIDIA", "Mistral", "Vaaya", "OpenRouter", "FreeLLMPool", "Pollinations", "AI Horde", "Custom", "Ollama"}:
             provider = "Groq"
         self.provider_combo.setCurrentText(provider)
         # Provider change restores only that provider's own model catalog.
@@ -1168,7 +1195,7 @@ class MainWindow(QMainWindow):
                 api_key = self._credentials.get(provider_name)
             except CredentialStoreError:
                 api_key = ""
-        if provider_name not in {"Ollama", "Custom"} and not api_key:
+        if provider_name not in KEYLESS_PROVIDERS and provider_name != "Custom" and not api_key:
             QMessageBox.warning(self, "کلید API لازم است", "ابتدا کلید API را وارد یا ذخیره کن.")
             return
         self._set_status("در حال بررسی اتصال…")
@@ -1205,6 +1232,9 @@ class MainWindow(QMainWindow):
                          "Mistral": MistralProvider.DEFAULT_MODEL,
                          "Vaaya": VaayaProvider.DEFAULT_MODEL,
                          "OpenRouter": OpenRouterProvider.DEFAULT_MODEL,
+                         "FreeLLMPool": FreeLLMPoolProvider.DEFAULT_MODEL,
+                         "Pollinations": PollinationsProvider.DEFAULT_MODEL,
+                         "AI Horde": AiHordeProvider.DEFAULT_MODEL,
                          "Custom": CustomOpenAIProvider.DEFAULT_MODEL,
                          "Ollama": OllamaProvider.DEFAULT_MODEL}.get(provider, GroqProvider.DEFAULT_MODEL)
         saved_model = self._settings.value(f"model/{provider.casefold()}", default_model, type=str)
@@ -1221,6 +1251,12 @@ class MainWindow(QMainWindow):
             selected = NvidiaProvider.preferred_chat_model(models) or ""
         elif provider == "Mistral":
             selected = MistralProvider.preferred_chat_model(models) or ""
+        elif provider == "FreeLLMPool":
+            selected = FreeLLMPoolProvider.preferred_chat_model(models) or ""
+        elif provider == "Pollinations":
+            selected = PollinationsProvider.preferred_chat_model(models) or ""
+        elif provider == "AI Horde":
+            selected = AiHordeProvider.preferred_chat_model(models) or ""
         elif provider == "Vaaya":
             selected = VaayaProvider.preferred_chat_model(models) or ""
         elif provider == "OpenRouter":
@@ -1297,7 +1333,7 @@ class MainWindow(QMainWindow):
             metadata = task.metadata
             provider_name = str(metadata.get("provider", "Groq"))
             model = str(metadata.get("model", ""))
-            if provider_name not in {"Groq", "Gemini", "Cerebras", "NVIDIA", "Mistral", "Vaaya", "OpenRouter", "Custom", "Ollama"} or not model:
+            if provider_name not in {"Groq", "Gemini", "Cerebras", "NVIDIA", "Mistral", "Vaaya", "OpenRouter", "FreeLLMPool", "Pollinations", "AI Horde", "Custom", "Ollama"} or not model:
                 raise ValueError("اطلاعات سرویس‌دهنده یا مدل این وظیفه ناقص است.")
             try:
                 api_key = self._credentials.get(provider_name)
@@ -1305,7 +1341,7 @@ class MainWindow(QMainWindow):
                 api_key = ""
             if not api_key and self.provider_combo.currentText() == provider_name:
                 api_key = self.api_key_edit.text().strip()
-            if provider_name not in {"Ollama", "Custom"} and not api_key:
+            if provider_name not in KEYLESS_PROVIDERS and provider_name != "Custom" and not api_key:
                 raise ValueError(f"کلید API برای {provider_name} در مخزن امن یا کادر فعلی پیدا نشد.")
             answer = QMessageBox.question(
                 self, "ادامهٔ وظیفه",
@@ -1543,7 +1579,7 @@ class MainWindow(QMainWindow):
                 api_key = self._credentials.get(provider_name)
             except CredentialStoreError:
                 api_key = ""
-        if provider_name not in {"Ollama", "Custom"}:
+        if provider_name not in KEYLESS_PROVIDERS and provider_name != "Custom":
             if not api_key:
                 env_name = {
                     "Groq": "GROQ_API_KEY", "Gemini": "GEMINI_API_KEY",
@@ -1830,7 +1866,7 @@ class MainWindow(QMainWindow):
         self.run_button.setEnabled(enabled)
         self.stop_button.setEnabled(not enabled)
         self.clear_button.setEnabled(enabled)
-        local_mode = self.provider_combo.currentText() == "Ollama"
+        local_mode = self.provider_combo.currentText() in KEYLESS_PROVIDERS
         self.save_key_button.setEnabled(enabled and not local_mode)
         self.import_key_button.setEnabled(enabled and not local_mode)
         self.workspace_tab_button.setEnabled(enabled)
@@ -1877,13 +1913,17 @@ class MainWindow(QMainWindow):
                     "mistral": MistralProvider.DEFAULT_MODEL,
                     "vaaya": VaayaProvider.DEFAULT_MODEL,
                     "openrouter": OpenRouterProvider.DEFAULT_MODEL,
+                    "freellmpool": FreeLLMPoolProvider.DEFAULT_MODEL,
+                    "pollinations": PollinationsProvider.DEFAULT_MODEL,
+                    "aihorde": AiHordeProvider.DEFAULT_MODEL,
                     "custom": CustomOpenAIProvider.DEFAULT_MODEL,
                     "ollama": OllamaProvider.DEFAULT_MODEL}
         for key in self._routing.order_for(selected)[1:]:
             name = display_name(key)
             model = self._settings.value(f"model/{key}", defaults[key], type=str).strip() or defaults[key]
-            if key == "ollama":
-                specs.append((name, model, ""))
+            if key in {"ollama", "freellmpool", "pollinations", "aihorde"}:
+                default_key = "0000000000" if key == "aihorde" else ("local" if key == "freellmpool" else "")
+                specs.append((name, model, default_key))
                 continue
             try:
                 api_key = self._credentials.get(name)
@@ -1914,7 +1954,12 @@ class MainWindow(QMainWindow):
 
     def _update_model_bar(self) -> None:
         if hasattr(self, "model_bar"):
-            self.model_bar.set_model(self.provider_combo.currentText(), self.model_edit.currentText().strip() or "—")
+            provider = self.provider_combo.currentText()
+            model = self.model_edit.currentText().strip() or "—"
+            self.model_bar.set_model(provider, model)
+            providers = [self.provider_combo.itemText(i) for i in range(self.provider_combo.count())]
+            models = [self.model_edit.itemText(i) for i in range(self.model_edit.count())]
+            self.model_bar.sync_choices(providers, provider, models, self.model_edit.currentText())
 
     def _apply_panel_visibility(self, expanded: bool) -> None:
         self.monitor_panel.setVisible(expanded)
@@ -2253,7 +2298,7 @@ class MainWindow(QMainWindow):
             p_key = self._credentials.get(p_name)
         except CredentialStoreError:
             p_key = ""
-        if p_name not in {"Ollama", "Custom"} and not p_key:
+        if p_name not in KEYLESS_PROVIDERS and p_name != "Custom" and not p_key:
             return None
         return (p_name, p_model, p_key)
 

@@ -15,8 +15,8 @@ PROVIDER_USERS = {
     "OpenRouter": "openrouter",
     "Custom": "custom",
 }
-# Local providers run on this machine and have no API key; asking for one is not an error.
-KEYLESS_PROVIDERS = frozenset({"Ollama"})
+# Local/keyless providers have no mandatory API key; asking for one is not an error.
+KEYLESS_PROVIDERS = frozenset({"Ollama", "FreeLLMPool", "Pollinations", "AI Horde"})
 ENV_NAMES = {
     "GROQ_API_KEY": "groq",
     "GEMINI_API_KEY": "gemini",

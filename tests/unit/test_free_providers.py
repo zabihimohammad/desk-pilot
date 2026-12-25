@@ -8,12 +8,15 @@ from my_ai_agent.core.routing.config import (
     display_name,
 )
 from my_ai_agent.core.routing.triage import TIER_PROVIDER_ORDER, TaskTier
-from my_ai_agent.infrastructure.credentials import ENV_NAMES, PROVIDER_USERS
+from my_ai_agent.infrastructure.credentials import ENV_NAMES, KEYLESS_PROVIDERS, PROVIDER_USERS
 from my_ai_agent.infrastructure.logging_setup import REDACTED, redact
 from my_ai_agent.infrastructure.providers.http_providers import (
+    AiHordeProvider,
     CerebrasProvider,
+    FreeLLMPoolProvider,
     MistralProvider,
     NvidiaProvider,
+    PollinationsProvider,
     ProviderConfigurationError,
 )
 
@@ -55,15 +58,33 @@ def test_credentials_and_redaction_for_new_providers():
 
 
 def test_routing_and_triage_include_free_providers():
-    for key in ("cerebras", "nvidia", "mistral"):
+    for key in ("cerebras", "nvidia", "mistral", "freellmpool", "pollinations", "aihorde"):
         assert key in KNOWN_PROVIDERS
         assert key in DISPLAY_NAMES
         for tier in TaskTier:
             assert key in TIER_PROVIDER_ORDER[tier]
     assert display_name("nvidia") == "NVIDIA"
+    assert display_name("freellmpool") == "FreeLLMPool"
+    assert display_name("pollinations") == "Pollinations"
+    assert display_name("aihorde") == "AI Horde"
+    assert {"FreeLLMPool", "Pollinations", "AI Horde", "Ollama"}.issubset(KEYLESS_PROVIDERS)
     assert DEFAULT_ENABLED_PROVIDERS == frozenset({"groq", "gemini", "ollama"})
 
     cfg = RoutingConfig()
     order = cfg.order_for("cerebras")
     assert order[0] == "cerebras"
     assert "groq" in order
+
+
+def test_keyless_providers_defaults():
+    pool = FreeLLMPoolProvider.from_environment()
+    assert pool.BASE_URL == "http://127.0.0.1:4010/v1"
+    assert pool.DEFAULT_MODEL == "auto"
+
+    poll = PollinationsProvider.from_environment()
+    assert poll.BASE_URL == "https://text.pollinations.ai/openai"
+    assert poll._auth_headers() == {}
+
+    horde = AiHordeProvider.from_environment()
+    assert horde.BASE_URL == "https://oai.aihorde.net/v1"
+    assert horde._auth_headers() == {"Authorization": "Bearer 0000000000"}

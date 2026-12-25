@@ -429,6 +429,76 @@ class MistralProvider(GroqProvider):
         return cls(api_key=key)
 
 
+@dataclass(slots=True)
+class FreeLLMPoolProvider(GroqProvider):
+    """Local FreeLLMPool OpenAI-compatible proxy (default http://127.0.0.1:4010/v1)."""
+
+    api_key: str = "local"
+    base_url: str = "http://127.0.0.1:4010/v1"
+    name = "freellmpool"
+    DEFAULT_MODEL = "auto"
+    CHAT_MODEL_PREFERENCES = ("auto", "agent", "fast", "fair", "kilo/kilo-auto/free")
+    NON_CHAT_MODEL_MARKERS = ("whisper", "embedding", "tts", "transcribe", "moderation")
+
+    def __post_init__(self) -> None:
+        env_url = os.getenv("FREELLMPOOL_BASE_URL", "").strip()
+        if env_url and self.base_url == "http://127.0.0.1:4010/v1":
+            self.base_url = env_url
+        self.base_url = self.base_url.rstrip("/")
+
+    @property
+    def BASE_URL(self) -> str:  # type: ignore[override]
+        return self.base_url
+
+    def _auth_headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.api_key or 'local'}"}
+
+    @classmethod
+    def from_environment(cls) -> "FreeLLMPoolProvider":
+        return cls(
+            api_key=os.getenv("FREELLMPOOL_API_KEY", "local").strip() or "local",
+            base_url=os.getenv("FREELLMPOOL_BASE_URL", "http://127.0.0.1:4010/v1").strip(),
+        )
+
+
+@dataclass(slots=True)
+class PollinationsProvider(GroqProvider):
+    """Pollinations AI keyless OpenAI-compatible endpoint (https://text.pollinations.ai/openai)."""
+
+    api_key: str = ""
+    name = "pollinations"
+    DEFAULT_MODEL = "openai"
+    CHAT_MODEL_PREFERENCES = ("openai", "openai-fast")
+    NON_CHAT_MODEL_MARKERS = ("whisper", "embedding", "tts", "transcribe", "moderation", "flux", "image")
+    BASE_URL = "https://text.pollinations.ai/openai"
+
+    def _auth_headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.api_key}"} if self.api_key.strip() else {}
+
+    @classmethod
+    def from_environment(cls) -> "PollinationsProvider":
+        return cls(api_key=os.getenv("POLLINATIONS_API_KEY", "").strip())
+
+
+@dataclass(slots=True)
+class AiHordeProvider(GroqProvider):
+    """AI Horde OpenAI-compatible community cluster (https://oai.aihorde.net/v1)."""
+
+    api_key: str = "0000000000"
+    name = "aihorde"
+    DEFAULT_MODEL = "Qwen/Qwen3.8-Flash-Next"
+    CHAT_MODEL_PREFERENCES = ("Qwen/Qwen3.8-Flash-Next", "Qwen/Qwen4-35B-A3B")
+    NON_CHAT_MODEL_MARKERS = ("whisper", "embedding", "tts", "transcribe", "moderation")
+    BASE_URL = "https://oai.aihorde.net/v1"
+
+    def _auth_headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.api_key.strip() or '0000000000'}"}
+
+    @classmethod
+    def from_environment(cls) -> "AiHordeProvider":
+        return cls(api_key=os.getenv("AIHORDE_API_KEY", "0000000000").strip() or "0000000000")
+
+
 class OpenRouterProvider(GroqProvider):
     """OpenRouter OpenAI-compatible gateway (https://openrouter.ai/api/v1)."""
 

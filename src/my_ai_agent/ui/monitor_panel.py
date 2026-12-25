@@ -6,7 +6,7 @@ from collections import deque
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+    QComboBox, QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 SIDEBAR_WIDTH = 340
@@ -63,17 +63,30 @@ _DETAIL_KEYS = {"cpu_ram", "gpu"}                                           # sm
 
 class ModelStatusBar(QFrame):
     toggle_requested = Signal()
+    provider_selected = Signal(str)
+    model_selected = Signal(str)
 
     def __init__(self) -> None:
         super().__init__()
         self.setObjectName("modelBar")
         layout = QHBoxLayout(self)
         layout.setContentsMargins(14, 7, 14, 7)
+        layout.setSpacing(8)
         self.net_dot = QLabel("●")
         self.net_dot.setObjectName("netDot")
         self.net_dot.setProperty("state", "unknown")
         self.model_label = QLabel("—")
         self.model_label.setObjectName("modelChip")
+        self.quick_provider = QComboBox()
+        self.quick_provider.setMaximumWidth(128)
+        self.quick_provider.setToolTip("تغییر سریع سرویس‌دهنده از صفحه گفتگو")
+        self.quick_provider.currentTextChanged.connect(self.provider_selected)
+        self.quick_model = QComboBox()
+        self.quick_model.setEditable(True)
+        self.quick_model.setMinimumWidth(160)
+        self.quick_model.setMaximumWidth(260)
+        self.quick_model.setToolTip("تغییر سریع مدل از صفحه گفتگو")
+        self.quick_model.currentTextChanged.connect(self.model_selected)
         self.route_label = QLabel("")
         self.route_label.setObjectName("routeNote")
         self.toggle_button = QPushButton("پایش")
@@ -83,11 +96,28 @@ class ModelStatusBar(QFrame):
         self.toggle_button.clicked.connect(self.toggle_requested)
         layout.addWidget(self.net_dot)
         layout.addWidget(self.model_label)
+        layout.addWidget(self.quick_provider)
+        layout.addWidget(self.quick_model)
         layout.addWidget(self.route_label, 1)
         layout.addWidget(self.toggle_button)
 
     def set_model(self, provider: str, model: str) -> None:
         self.model_label.setText(f"{provider} · {model}")
+
+    def sync_choices(self, providers: list[str], current_provider: str, models: list[str], current_model: str) -> None:
+        self.quick_provider.blockSignals(True)
+        if [self.quick_provider.itemText(i) for i in range(self.quick_provider.count())] != providers:
+            self.quick_provider.clear()
+            self.quick_provider.addItems(providers)
+        self.quick_provider.setCurrentText(current_provider)
+        self.quick_provider.blockSignals(False)
+
+        self.quick_model.blockSignals(True)
+        if [self.quick_model.itemText(i) for i in range(self.quick_model.count())] != models:
+            self.quick_model.clear()
+            self.quick_model.addItems(models)
+        self.quick_model.setCurrentText(current_model)
+        self.quick_model.blockSignals(False)
 
     def set_route_note(self, text: str) -> None:
         self.route_label.setText(text)

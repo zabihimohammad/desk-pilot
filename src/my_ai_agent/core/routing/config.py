@@ -4,7 +4,10 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
-KNOWN_PROVIDERS = ("groq", "gemini", "cerebras", "nvidia", "mistral", "vaaya", "openrouter", "custom", "ollama")
+KNOWN_PROVIDERS = (
+    "groq", "gemini", "cerebras", "nvidia", "mistral", "vaaya", "openrouter",
+    "freellmpool", "pollinations", "aihorde", "custom", "ollama",
+)
 DEFAULT_ENABLED_PROVIDERS = frozenset({"groq", "gemini", "ollama"})
 DISPLAY_NAMES = {
     "groq": "Groq",
@@ -14,6 +17,9 @@ DISPLAY_NAMES = {
     "mistral": "Mistral",
     "vaaya": "Vaaya",
     "openrouter": "OpenRouter",
+    "freellmpool": "FreeLLMPool",
+    "pollinations": "Pollinations",
+    "aihorde": "AI Horde",
     "custom": "Custom",
     "ollama": "Ollama",
 }

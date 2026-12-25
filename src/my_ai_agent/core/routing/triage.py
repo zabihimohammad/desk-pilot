@@ -23,9 +23,9 @@ TIER_LABELS_FA: dict[TaskTier, str] = {
 }
 
 TIER_PROVIDER_ORDER: dict[TaskTier, tuple[str, ...]] = {
-    TaskTier.SIMPLE: ("ollama", "cerebras", "groq", "mistral", "vaaya", "gemini", "nvidia", "openrouter", "custom"),
-    TaskTier.MEDIUM: ("cerebras", "groq", "mistral", "vaaya", "gemini", "nvidia", "openrouter", "custom", "ollama"),
-    TaskTier.COMPLEX: ("gemini", "nvidia", "cerebras", "groq", "mistral", "openrouter", "vaaya", "custom", "ollama"),
+    TaskTier.SIMPLE: ("ollama", "pollinations", "freellmpool", "cerebras", "groq", "mistral", "vaaya", "gemini", "nvidia", "openrouter", "aihorde", "custom"),
+    TaskTier.MEDIUM: ("cerebras", "groq", "freellmpool", "mistral", "vaaya", "gemini", "pollinations", "nvidia", "openrouter", "aihorde", "custom", "ollama"),
+    TaskTier.COMPLEX: ("gemini", "nvidia", "cerebras", "groq", "freellmpool", "mistral", "openrouter", "vaaya", "pollinations", "aihorde", "custom", "ollama"),
 }
 
 _COMPLEX_RE = re.compile(

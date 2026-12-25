@@ -22,7 +22,8 @@ _PROVIDERS = "my_ai_agent.infrastructure.providers."
 TARGETS = [
     *((_PROVIDERS + "http_providers", name, ("generate", "generate_stream", "list_models"))
       for name in ("_JsonHttpProvider", "GroqProvider", "VaayaProvider", "CerebrasProvider",
-                   "NvidiaProvider", "MistralProvider", "OpenRouterProvider",
+                   "NvidiaProvider", "MistralProvider", "FreeLLMPoolProvider",
+                   "PollinationsProvider", "AiHordeProvider", "OpenRouterProvider",
                    "CustomOpenAIProvider", "GeminiProvider")),
     (_PROVIDERS + "ollama_provider", "OllamaProvider", ("generate", "generate_stream", "list_models")),
     ("my_ai_agent.core.routing.router", "ProviderRouter", ("generate",)),
