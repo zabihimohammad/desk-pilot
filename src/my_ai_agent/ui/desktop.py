@@ -943,7 +943,7 @@ class MainWindow(QMainWindow):
         actions.addWidget(self.stop_button)
         self.stop_button.hide()
         self.stop_button.installEventFilter(self)
-        self.run_button = QPushButton("↑")
+        self.run_button = QPushButton("📨 ارسال")
         self.run_button.setObjectName("runButton")
         self.run_button.setToolTip("ارسال")
         self.run_button.clicked.connect(self._start_agent)
