@@ -411,7 +411,7 @@ class MonitorBridge(QObject):
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle(f"My AI Agent {__version__}")
+        self.setWindowTitle(f"Desk Pilot {__version__}")
         self.resize(1100, 760)
         self._thread: QThread | None = None
         self._worker: AgentWorker | None = None
@@ -540,7 +540,7 @@ class MainWindow(QMainWindow):
         custom_row = QHBoxLayout()
         custom_row.addWidget(QLabel("آدرس Endpoint سفارشی (برای Custom):"))
         self.custom_url_edit = QLineEdit()
-        self.custom_url_edit.setPlaceholderText("مثلاً: http://127.0.0.1:8000/v1 یا https://api.example.com/v1")
+        self.custom_url_edit.setPlaceholderText("مثلاً: http://127.0.0.1:8000/v1 یا http://127.0.0.1:4010/v1 (پروکسی محلی) یا https://api.example.com/v1")
         self.custom_url_edit.textChanged.connect(lambda txt: self._settings.setValue("provider/custom_url", txt.strip()))
         custom_row.addWidget(self.custom_url_edit, 1)
         settings.addLayout(custom_row, 3, 0, 1, 3)
@@ -578,7 +578,7 @@ class MainWindow(QMainWindow):
         sb_layout = QVBoxLayout(self.conversation_sidebar)
         sb_layout.setContentsMargins(8, 8, 8, 8)
         sb_layout.setSpacing(6)
-        sb_title = QLabel("My AI Agent")
+        sb_title = QLabel("Desk Pilot")
         sb_title.setObjectName("appTitle")
         sb_title.setToolTip(f"نسخه {__version__}")
         sb_layout.addWidget(sb_title)
@@ -1334,9 +1334,9 @@ class MainWindow(QMainWindow):
 
     def _append_chat_message(self, role: str, content: str) -> None:
         """Render conversation turns as readable chat bubbles instead of terminal lines."""
-        labels = {"user": "شما", "assistant": "My AI Agent", "system": "وضعیت اتصال",
+        labels = {"user": "شما", "assistant": "Desk Pilot", "system": "وضعیت اتصال",
                   "tool": "نتیجهٔ ابزار", "error": "خطا"}
-        label = labels.get(role, "My AI Agent")
+        label = labels.get(role, "Desk Pilot")
         # Persian reads right-to-left: every bubble starts at the right edge; roles differ by colour.
         palette = {
             "user": ("#262930", "#f1f2f4", "right"),
@@ -1513,7 +1513,7 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _system_prompt() -> str:
-        return ("You are My AI Agent, a careful desktop assistant. Be clear, practical, and never claim "
+        return ("You are Desk Pilot, a careful desktop assistant. Be clear, practical, and never claim "
                 "to have changed files or executed actions unless a tool actually did so. You can answer "
                 "questions and use the explicit Workspace tools in the desktop app. Files are restricted "
                 "to the selected Workspace; writing requires explicit user approval. Never claim a tool "
@@ -2077,7 +2077,7 @@ class MainWindow(QMainWindow):
         try:
             if QSystemTrayIcon.isSystemTrayAvailable():
                 self._tray_icon = QSystemTrayIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon), self)
-                self._tray_icon.setToolTip(f"My AI Agent {__version__}")
+                self._tray_icon.setToolTip(f"Desk Pilot {__version__}")
                 self._tray_icon.show()
         except Exception:
             self._tray_icon = None
@@ -2359,7 +2359,7 @@ def main() -> int:
     trace.install()
     trace.event("app_start", version=__version__, python=sys.version, platform=sys.platform, log=str(log_path))
     app = QApplication(sys.argv)
-    app.setApplicationName("My AI Agent")
+    app.setApplicationName("Desk Pilot")
     window = MainWindow()
     window.show()
     return app.exec()

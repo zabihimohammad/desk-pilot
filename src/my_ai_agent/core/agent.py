@@ -287,13 +287,13 @@ class AgentEngine:
     """Bounded tool-calling loop shared by Groq, Gemini, Vaaya, OpenRouter, Custom OpenAI, and Ollama providers."""
 
     COMPACT_SYSTEM_GUIDANCE = (
-        "You are My AI Agent, a helpful desktop assistant. Respond clearly and concisely in the user's language. "
+        "You are Desk Pilot, a helpful desktop assistant. Respond clearly and concisely in the user's language. "
         "No tools are attached for this conversational message; never claim to have edited files or executed actions. "
         "Approvals happen only in pop-up dialogs, never by typing in chat."
     )
 
     SYSTEM_GUIDANCE = (
-        "You are My AI Agent, a careful operational desktop and coding assistant. Use tools when needed. "
+        "You are Desk Pilot, a careful operational desktop and coding assistant. Use tools when needed. "
         "Relative paths refer to the active workspace; extra allowed folders obey read-only/read-write rules. "
         "Prefer read_file_range + patch_file over rewriting whole files. "
         "For shell work use run_command (PowerShell); read-only commands auto-run, destructive ones are blocked. "

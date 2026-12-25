@@ -1,4 +1,4 @@
-# My AI Agent — Desktop 0.26.0
+# Desk Pilot — Desktop 0.34.1
 
 A modular Windows desktop AI assistant (Codex-style operational agent) with Groq, Gemini, Vaaya, OpenRouter, Custom OpenAI-compatible and local Ollama providers, automatic failover, live monitoring, multi-folder permission-aware file/PowerShell tools, opt-in desktop control, and local conversation/task persistence.
 

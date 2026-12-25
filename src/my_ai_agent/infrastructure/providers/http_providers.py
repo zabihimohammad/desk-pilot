@@ -446,7 +446,7 @@ class OpenRouterProvider(GroqProvider):
         return {
             "Authorization": f"Bearer {self.api_key}",
             "HTTP-Referer": "https://local.my-ai-agent",
-            "X-Title": "My AI Agent",
+            "X-Title": "Desk Pilot",
         }
 
     def list_models(self) -> list[str]:
