@@ -447,7 +447,10 @@ class MainWindow(QMainWindow):
             "Custom": [CustomOpenAIProvider.DEFAULT_MODEL],
             "Ollama": [OllamaProvider.DEFAULT_MODEL],
         }
-        self._routing = RoutingConfig.from_json(self._settings.value("routing/config", "", type=str))
+        raw_routing = self._settings.value("routing/config", "", type=str)
+        self._routing = RoutingConfig.from_json(raw_routing)
+        if not raw_routing:
+            self._routing.smart_triage = True
         self._monitor_config = MonitorConfig.from_json(self._settings.value("monitor/config", "", type=str))
         self._router_state = RouterState()
         self._usage = UsageTracker()

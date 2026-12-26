@@ -14,19 +14,27 @@ class TaskTier(StrEnum):
     SIMPLE = "simple"      # کوتاه، محاوره‌ای، پرسش عمومی -> مدل محلی Ollama (رایگان و سریع)
     MEDIUM = "medium"      # کار روزمره، ترجمه/خلاصه متوسط، ابزارهای سبک -> Groq / Vaaya / Gemini
     COMPLEX = "complex"    # کدنویسی، دیباگ، چندمرحله‌ای، تحلیل عمیق، خودارتقا -> قوی‌ترین مدل ابری با Failover کامل
+    VISION = "vision"      # تحلیل و خواندن تصویر و اسکرین‌شات -> مدل‌های بینا (Gemini / Pollinations / OpenRouter)
 
 
 TIER_LABELS_FA: dict[TaskTier, str] = {
     TaskTier.SIMPLE: "ساده (مدل محلی)",
     TaskTier.MEDIUM: "متوسط (سریع ابری)",
     TaskTier.COMPLEX: "پیچیده (قوی‌ترین مدل)",
+    TaskTier.VISION: "تصویر و بینایی (Vision)",
 }
 
 TIER_PROVIDER_ORDER: dict[TaskTier, tuple[str, ...]] = {
     TaskTier.SIMPLE: ("ollama", "pollinations", "freellmpool", "cerebras", "groq", "mistral", "vaaya", "gemini", "nvidia", "openrouter", "aihorde", "custom"),
     TaskTier.MEDIUM: ("cerebras", "groq", "freellmpool", "mistral", "vaaya", "gemini", "pollinations", "nvidia", "openrouter", "aihorde", "custom", "ollama"),
     TaskTier.COMPLEX: ("gemini", "nvidia", "cerebras", "groq", "freellmpool", "mistral", "openrouter", "vaaya", "pollinations", "aihorde", "custom", "ollama"),
+    TaskTier.VISION: ("gemini", "pollinations", "openrouter", "freellmpool", "nvidia", "groq", "cerebras", "mistral", "vaaya", "custom", "aihorde", "ollama"),
 }
+
+_VISION_RE = re.compile(
+    r"(\.(?:png|jpe?g|webp|gif|bmp)\b|عکس|تصویر|اسکرین|screenshot|image|photo|picture)",
+    re.I,
+)
 
 _COMPLEX_RE = re.compile(
     r"(کد|برنامه|اسکریپت|پایتون|دیباگ|خطا|باگ|تست|معماری|ریفاکتور|الگوریتم|ریاضی|اثبات|تحلیل\s*عمیق|"
@@ -64,6 +72,8 @@ def heuristic_triage(prompt: str, *, is_self_dev: bool = False) -> TriageDecisio
     text = str(prompt or "").strip()
     if is_self_dev:
         return TriageDecision(TaskTier.COMPLEX, "حالت توسعهٔ خود فعال است.", False)
+    if _VISION_RE.search(text):
+        return TriageDecision(TaskTier.VISION, "درخواست شامل بررسی یا تحلیل تصویر است.", False)
     if len(text) <= 70 and _SIMPLE_RE.search(text) and not _COMPLEX_RE.search(text):
         return TriageDecision(TaskTier.SIMPLE, "پرسش کوتاه و محاوره‌ای است.", False)
     if _COMPLEX_RE.search(text) or len(text) >= 350 or text.count("\n") >= 4 or "```" in text:
@@ -102,6 +112,8 @@ class LocalTriageRouter:
     def classify(self, prompt: str, *, is_self_dev: bool = False) -> TriageDecision:
         if is_self_dev:
             return TriageDecision(TaskTier.COMPLEX, "حالت توسعهٔ خود فعال است.", False)
+        if _VISION_RE.search(str(prompt or "")):
+            return TriageDecision(TaskTier.VISION, "درخواست شامل بررسی یا تحلیل تصویر است.", False)
         if self._ollama is not None:
             try:
                 status = self._ollama.status()

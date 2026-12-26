@@ -2,6 +2,9 @@ import base64
 from pathlib import Path
 
 from my_ai_agent.core.models.base import ModelRequest
+from my_ai_agent.core.routing.config import RoutingConfig
+from my_ai_agent.core.routing.errors import FailureKind, classify_error
+from my_ai_agent.core.routing.triage import LocalTriageRouter, TaskTier, heuristic_triage
 from my_ai_agent.core.security.workspace import Workspace
 from my_ai_agent.core.tools.fs_tools import ReadImageTool
 from my_ai_agent.infrastructure.providers.http_providers import (
@@ -83,3 +86,13 @@ def test_openai_provider_retries_text_only_when_400_on_image(monkeypatch):
     assert resp.content == "OK"
     assert len(calls) == 2
     assert calls[1][0]["content"] == "OCR: Hello"
+
+
+def test_smart_triage_routes_image_requests_to_vision_and_402_rate_limit():
+    assert RoutingConfig(smart_triage=True).smart_triage is True
+    assert heuristic_triage("این عکس Capture.PNG را ببین").tier == TaskTier.VISION
+    router = LocalTriageRouter(ollama_manager=None)
+    assert router.classify("تصویر صفحه را بررسی کن").tier == TaskTier.VISION
+
+    err = ProviderRequestError("Free limit reached", status_code=402, error_code="FREE_LIMIT")
+    assert classify_error(err).kind == FailureKind.RATE_LIMIT

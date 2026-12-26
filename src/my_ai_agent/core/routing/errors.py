@@ -83,7 +83,7 @@ def classify_error(exc: BaseException) -> Classification:
     hint = str(getattr(exc, "kind", "") or "").casefold()
     code = str(getattr(exc, "error_code", "") or "").casefold()
     if status is not None:
-        if status == 429:
+        if status == 429 or (status == 402 and ("limit" in code or "limit" in str(exc).casefold())):
             return done(FailureKind.RATE_LIMIT)
         if status == 408:
             return done(FailureKind.TIMEOUT)
