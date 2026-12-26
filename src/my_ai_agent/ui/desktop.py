@@ -2323,20 +2323,28 @@ class MainWindow(QMainWindow):
 
     def _restore_extra_folders(self) -> None:
         raw = self._settings.value("folders/extra", "", type=str)
-        if not raw:
-            return
-        try:
-            items = json.loads(raw)
-        except ValueError:
-            return
-        folders = []
-        if isinstance(items, list):
-            for entry in items:
-                if isinstance(entry, dict):
-                    parsed = AllowedFolder.from_dict(entry)
-                    if parsed is not None:
-                        folders.append(parsed)
+        folders: list[AllowedFolder] = []
+        if raw:
+            try:
+                items = json.loads(raw)
+            except ValueError:
+                items = []
+            if isinstance(items, list):
+                for entry in items:
+                    if isinstance(entry, dict):
+                        parsed = AllowedFolder.from_dict(entry)
+                        if parsed is not None:
+                            folders.append(parsed)
+        if not self._settings.value("folders/default_user_read_seeded", False, type=bool):
+            existing = {f.path.resolve() for f in folders}
+            for sub in ("Desktop", "Documents", "Downloads", "Pictures"):
+                candidate = Path.home() / sub
+                if candidate.is_dir() and candidate.resolve() not in existing:
+                    folders.append(AllowedFolder(candidate.resolve(), FolderAccessMode.READ_ONLY, sub))
+                    existing.add(candidate.resolve())
+            self._settings.setValue("folders/default_user_read_seeded", True)
         self._services.workspace.set_extra_folders(folders)
+        self._save_extra_folders()
 
     def _save_extra_folders(self) -> None:
         extras = [f.to_dict() for f in self._services.workspace.allowed_folders()[1:]]

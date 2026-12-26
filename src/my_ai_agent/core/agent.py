@@ -24,7 +24,7 @@ MAX_INVALID_TOOL_TURNS = 3
 
 TOOL_GROUPS: dict[str, frozenset[str]] = {
     "files": frozenset({
-        "list_files", "read_file", "read_file_range", "patch_file", "glob_files", "grep_files",
+        "list_files", "read_file", "read_file_range", "read_image", "patch_file", "glob_files", "grep_files",
         "copy_move_rename", "trash_file", "search_files", "file_info", "create_directory",
         "write_file", "find_workspace_files",
     }),
@@ -41,6 +41,7 @@ TOOL_GROUPS: dict[str, frozenset[str]] = {
 _GROUP_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("files", (
         "فایل", "پوشه", "مسیر", "بخوان", "بخون", "ببین", "بررسی", "لیست", "نشان بده", "نشون", "سند", "\\",
+        "عکس", "تصویر", "اسکرین", ".png", ".jpg", ".jpeg", ".webp", ".bmp", "image", "photo", "picture",
         "find", "read", "list", ".pdf", ".docx", ".csv", "کد", "اسکریپت", "ویرایش", "پچ", "ذخیره کن", "ذخیره",
         "پیدا کن", "جستجو", "جست‌وجو", "حذف", "سطل", "کپی", "جابجا", "تغییر نام", "ساختار",
         "بساز", "بسازی", "برام بساز", "دسکتاپ", "دکستاپ",
@@ -295,7 +296,7 @@ class AgentEngine:
     SYSTEM_GUIDANCE = (
         "You are Desk Pilot, a careful operational desktop and coding assistant. Use tools when needed. "
         "Relative paths refer to the active workspace; extra allowed folders obey read-only/read-write rules. "
-        "Prefer read_file_range + patch_file over rewriting whole files. "
+        "Prefer read_file_range + patch_file over rewriting whole files. For images (.png/.jpg/.webp/.bmp), use read_image. "
         "For shell work use run_command (PowerShell); read-only commands auto-run, destructive ones are blocked. "
         "Desktop tools work only when Desktop Control mode is enabled. "
         "Never claim an action succeeded unless the tool result confirms it. "
@@ -329,6 +330,7 @@ class AgentEngine:
             "list_files": {"type": "object", "properties": {"path": {"type": "string", "description": "Relative or allowed directory path; defaults to workspace root."}}, "additionalProperties": False},
             "read_file": {"type": "object", "properties": {"path": {"type": "string", "description": "File path inside allowed folders."}}, "required": ["path"], "additionalProperties": False},
             "read_file_range": {"type": "object", "properties": {"path": {"type": "string"}, "start_line": {"type": "integer", "minimum": 1}, "end_line": {"type": "integer", "minimum": 1}}, "required": ["path"], "additionalProperties": False},
+            "read_image": {"type": "object", "properties": {"path": {"type": "string", "description": "Image file path inside allowed folders."}}, "required": ["path"], "additionalProperties": False},
             "patch_file": {"type": "object", "properties": {"path": {"type": "string"}, "old_str": {"type": "string"}, "new_str": {"type": "string"}, "replace_all": {"type": "boolean"}}, "required": ["path", "old_str", "new_str"], "additionalProperties": False},
             "glob_files": {"type": "object", "properties": {"pattern": {"type": "string"}, "path": {"type": "string"}}, "required": ["pattern"], "additionalProperties": False},
             "grep_files": {"type": "object", "properties": {"pattern": {"type": "string"}, "path": {"type": "string"}, "glob": {"type": "string"}, "ignore_case": {"type": "boolean"}}, "required": ["pattern"], "additionalProperties": False},
@@ -638,6 +640,18 @@ class AgentEngine:
                     })
                     steps.append(AgentStep("tool", result_text[:500], name, ok))
                 history.append(self._tool_message(call, result_text))
+                img = meta.get("image_attachment") if isinstance(meta, dict) else None
+                if isinstance(img, dict) and img.get("data_b64"):
+                    mime = str(img.get("mime", "image/png"))
+                    b64 = str(img["data_b64"])
+                    history.append({
+                        "role": "user",
+                        "_internal": True,
+                        "content": [
+                            {"type": "text", "text": f"Attached image from {img.get('path', 'read_image')}:"},
+                            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
+                        ],
+                    })
 
             if unavailable:
                 # Kept out of the tool-call transcript (the provider would reject it), so say it in text.

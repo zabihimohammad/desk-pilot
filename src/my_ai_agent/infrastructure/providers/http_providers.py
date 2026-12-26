@@ -163,6 +163,26 @@ class _JsonHttpProvider:
         return self._request(url, method="POST", payload=payload, headers=headers)
 
 
+def _has_image_parts(messages: list[dict[str, Any]]) -> bool:
+    return any(
+        isinstance(m.get("content"), list)
+        and any(isinstance(p, dict) and p.get("type") == "image_url" for p in m["content"])
+        for m in messages
+    )
+
+
+def _strip_image_parts(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    cleaned: list[dict[str, Any]] = []
+    for m in messages:
+        content = m.get("content")
+        if isinstance(content, list):
+            texts = [str(p.get("text", "")) for p in content if isinstance(p, dict) and p.get("type") == "text"]
+            cleaned.append({**m, "content": "\n".join(t for t in texts if t).strip() or "[image omitted]"})
+        else:
+            cleaned.append(m)
+    return cleaned
+
+
 class GroqProvider(_JsonHttpProvider):
     name = "groq"
     # Prefer generally available chat-completion models; never assume a legacy ID exists.
@@ -225,10 +245,17 @@ class GroqProvider(_JsonHttpProvider):
         if request.tools:
             payload["tools"] = request.tools
             payload["tool_choice"] = "auto"
-        data = self._post(
-            f"{self.BASE_URL}/chat/completions", payload,
-            {"Authorization": f"Bearer {self.api_key}"},
-        )
+        try:
+            data = self._post(
+                f"{self.BASE_URL}/chat/completions", payload,
+                self._auth_headers(),
+            )
+        except ProviderRequestError as exc:
+            if exc.status_code == 400 and _has_image_parts(request.messages):
+                payload = {**payload, "messages": _strip_image_parts(request.messages)}
+                data = self._post(f"{self.BASE_URL}/chat/completions", payload, self._auth_headers())
+            else:
+                raise
         try:
             message = data["choices"][0]["message"]
             content = message.get("content") or ""
@@ -593,7 +620,14 @@ class CustomOpenAIProvider(GroqProvider):
         if request.tools:
             payload["tools"] = request.tools
             payload["tool_choice"] = "auto"
-        data = self._post(f"{self.base_url}/chat/completions", payload, self._auth_headers())
+        try:
+            data = self._post(f"{self.base_url}/chat/completions", payload, self._auth_headers())
+        except ProviderRequestError as exc:
+            if exc.status_code == 400 and _has_image_parts(request.messages):
+                payload = {**payload, "messages": _strip_image_parts(request.messages)}
+                data = self._post(f"{self.base_url}/chat/completions", payload, self._auth_headers())
+            else:
+                raise
         try:
             message = data["choices"][0]["message"]
             content = message.get("content") or ""
@@ -737,7 +771,12 @@ class GeminiProvider(_JsonHttpProvider):
             role = message.get("role", "user")
             if role != "tool":
                 last_was_tool_response = False
-            content = str(message.get("content", "") or "")
+            raw_content = message.get("content", "")
+            content = (
+                "\n".join(str(p.get("text", "")) for p in raw_content if isinstance(p, dict) and p.get("type") == "text")
+                if isinstance(raw_content, list)
+                else str(raw_content or "")
+            )
             if role == "system":
                 system_parts.append(content)
             elif role == "tool":
@@ -776,7 +815,22 @@ class GeminiProvider(_JsonHttpProvider):
                     parts.append(part)
                 contents.append({"role": "model", "parts": parts})
             else:
-                contents.append({"role": "model" if role == "assistant" else "user", "parts": [{"text": content}]})
+                if isinstance(raw_content, list):
+                    parts: list[dict[str, Any]] = []
+                    for item in raw_content:
+                        if not isinstance(item, dict):
+                            continue
+                        if item.get("type") == "text" and item.get("text"):
+                            parts.append({"text": str(item["text"])})
+                        elif item.get("type") == "image_url":
+                            url = str((item.get("image_url") or {}).get("url", ""))
+                            if url.startswith("data:") and ";base64," in url:
+                                header, b64 = url.split(";base64,", 1)
+                                mime = header.removeprefix("data:") or "image/png"
+                                parts.append({"inlineData": {"mimeType": mime, "data": b64}})
+                    contents.append({"role": "model" if role == "assistant" else "user", "parts": parts or [{"text": content}]})
+                else:
+                    contents.append({"role": "model" if role == "assistant" else "user", "parts": [{"text": content}]})
         payload: dict[str, Any] = {
             "contents": contents,
             "generationConfig": {"temperature": request.temperature},

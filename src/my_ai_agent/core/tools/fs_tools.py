@@ -1,11 +1,13 @@
 """Codex-style filesystem tools: line-range read, exact patch with diff, glob, regex grep, copy/move/rename, and Recycle Bin delete."""
 from __future__ import annotations
 
+import base64
 import ctypes
 import difflib
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 from collections.abc import Callable
 from ctypes import wintypes
@@ -412,3 +414,99 @@ class TrashFileTool:
         except Exception as exc:
             return ToolResult(False, f"Could not move to Recycle Bin: {type(exc).__name__}: {exc}")
         return ToolResult(True, f"Moved to Recycle Bin: {relative}", {"path": relative, "recycle_bin": True})
+
+
+MAX_IMAGE_BYTES = 10_000_000
+_IMAGE_MIME = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+}
+
+
+def _windows_ocr_text(path: Path) -> str:
+    """Best-effort offline Windows WinRT OCR; returns empty string if unavailable or no text."""
+    if os.name != "nt":
+        return ""
+    ps = (
+        "$ErrorActionPreference='Stop'; "
+        "Add-Type -AssemblyName System.Runtime.WindowsRuntime; "
+        "$null=[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime]; "
+        "$null=[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime]; "
+        "$null=[Windows.Media.Ocr.OcrEngine,Windows.Media.Ocr,ContentType=WindowsRuntime]; "
+        "$m=([System.WindowsRuntimeSystemExtensions].GetMethods()|Where-Object{$_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'})[0]; "
+        "function Aw($t,$r){$n=$m.MakeGenericMethod($r).Invoke($null,@($t));$n.Wait(-1)|Out-Null;$n.Result}; "
+        f"$p='{str(path).replace(chr(39), chr(39)*2)}'; "
+        "$f=Aw([Windows.Storage.StorageFile]::GetFileFromPathAsync($p))([Windows.Storage.StorageFile]); "
+        "$s=Aw($f.OpenAsync([Windows.Storage.FileAccessMode]::Read))([Windows.Storage.Streams.IRandomAccessStream]); "
+        "$d=Aw([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($s))([Windows.Graphics.Imaging.BitmapDecoder]); "
+        "$b=Aw($d.GetSoftwareBitmapAsync())([Windows.Graphics.Imaging.SoftwareBitmap]); "
+        "$e=[Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages(); "
+        "if($e){$o=Aw($e.RecognizeAsync($b))([Windows.Media.Ocr.OcrResult]); [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Write-Output $o.Text}"
+    )
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+        )
+        return proc.stdout.strip() if proc.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+class ReadImageTool:
+    """Read an image file (OCR text + base64 Vision attachment) from any allowed folder."""
+
+    def __init__(self, workspace: Workspace, ocr_fn: Callable[[Path], str] | None = None) -> None:
+        self.workspace = workspace
+        self._ocr_fn = ocr_fn or _windows_ocr_text
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            "read_image",
+            "Inspect an image file (.png/.jpg/.jpeg/.webp/.gif/.bmp) using offline OCR and attach it for visual analysis.",
+            ActionRisk.READ,
+        )
+
+    def execute(self, arguments: dict[str, Any]) -> ToolResult:
+        relative = str(arguments.get("path", "")).strip()
+        if not relative:
+            return ToolResult(False, "path is required.")
+        try:
+            path = self.workspace.ensure_existing_file(relative)
+        except (WorkspaceViolation, FileNotFoundError, OSError) as exc:
+            return ToolResult(False, str(exc))
+        ext = path.suffix.casefold()
+        mime = _IMAGE_MIME.get(ext)
+        if not mime:
+            return ToolResult(False, f"Unsupported image format: {ext or '(none)'}")
+        try:
+            size = path.stat().st_size
+            if size > MAX_IMAGE_BYTES:
+                return ToolResult(False, f"Image exceeds the {MAX_IMAGE_BYTES}-byte limit.")
+            raw = path.read_bytes()
+        except OSError as exc:
+            return ToolResult(False, str(exc))
+
+        ocr_text = self._ocr_fn(path)
+        data_b64 = base64.b64encode(raw).decode("ascii")
+        lines = [f"Image loaded: {_display_path(self.workspace, path)} ({len(raw)} bytes, {mime})."]
+        if ocr_text:
+            lines.append(f"Extracted OCR text:\n{ocr_text[:4000]}")
+        else:
+            lines.append("Extracted OCR text: (none detected; rely on the attached visual image if your model supports vision).")
+        return ToolResult(
+            True,
+            "\n".join(lines),
+            {
+                "path": relative,
+                "mime": mime,
+                "bytes": len(raw),
+                "ocr_text": ocr_text,
+                "image_attachment": {"mime": mime, "data_b64": data_b64, "path": relative},
+            },
+        )

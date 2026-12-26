@@ -15,7 +15,7 @@ from my_ai_agent.core.tools.desktop_tools import (
 )
 from my_ai_agent.core.tools.execution import ToolExecutionService
 from my_ai_agent.core.tools.fs_tools import (
-    CopyMoveRenameTool, GlobFilesTool, GrepFilesTool, PatchFileTool, ReadFileRangeTool, TrashFileTool,
+    CopyMoveRenameTool, GlobFilesTool, GrepFilesTool, PatchFileTool, ReadFileRangeTool, ReadImageTool, TrashFileTool,
 )
 from my_ai_agent.core.tools.git_checkpoint import GitCheckpointManager
 from my_ai_agent.core.tools.memory_skills import (
@@ -71,7 +71,7 @@ def build_services(workspace_root: str | Path, database_path: str | Path | None 
     tools = ToolRegistry()
     for tool in (
         # Workspace & Codex-style file tools
-        ListFilesTool(workspace), ReadFileTool(workspace), ReadFileRangeTool(workspace),
+        ListFilesTool(workspace), ReadFileTool(workspace), ReadFileRangeTool(workspace), ReadImageTool(workspace),
         PatchFileTool(workspace), GlobFilesTool(workspace), GrepFilesTool(workspace),
         CopyMoveRenameTool(workspace), TrashFileTool(workspace),
         SearchFilesTool(workspace), FileInfoTool(workspace), CreateDirectoryTool(workspace), WriteFileTool(workspace),
