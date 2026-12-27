@@ -13,6 +13,7 @@ from my_ai_agent.core.routing.router import ProviderRouter, RouterCancelled
 from my_ai_agent.core.telemetry import RequestRecorder
 from my_ai_agent.core.tools.base import ToolResult
 from my_ai_agent.core.tools.execution import ApprovalScope, PendingApproval, ToolExecution, ToolExecutionService
+from my_ai_agent.core.tools.fs_tools import build_repo_map_text
 from my_ai_agent.core.tools.memory_skills import load_memory_and_skills_context
 from my_ai_agent.core.tools.registry import ToolRegistry
 
@@ -24,12 +25,15 @@ MAX_INVALID_TOOL_TURNS = 3
 
 TOOL_GROUPS: dict[str, frozenset[str]] = {
     "files": frozenset({
-        "list_files", "read_file", "read_file_range", "read_image", "code_outline", "git_inspect",
+        "list_files", "read_file", "read_file_range", "read_image", "read_document",
+        "code_outline", "repo_map", "git_inspect", "verify_project",
         "patch_file", "glob_files", "grep_files",
         "copy_move_rename", "trash_file", "search_files", "file_info", "create_directory",
         "write_file", "find_workspace_files",
     }),
-    "web": frozenset({"web_search", "fetch_url"}),
+    "web": frozenset({"web_search", "fetch_url", "browse_page"}),
+    "mcp": frozenset({"mcp_list_servers", "mcp_call_tool"}),
+    "automation": frozenset({"create_automation", "list_automations", "delete_automation"}),
     "shell": frozenset({"run_command", "start_background_task", "read_background_task", "stop_background_task", "run_workspace_command", "update_plan"}),
     "system": frozenset({"inspect_system", "list_processes", "open_application"}),
     "memory": frozenset({"save_memory", "recall_memory", "save_skill", "list_skills", "read_skill"}),
@@ -44,7 +48,7 @@ _GROUP_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("files", (
         "فایل", "پوشه", "مسیر", "بخوان", "بخون", "ببین", "بررسی", "لیست", "نشان بده", "نشون", "سند", "\\",
         "عکس", "تصویر", "اسکرین", ".png", ".jpg", ".jpeg", ".webp", ".bmp", "image", "photo", "picture",
-        "find", "read", "list", ".pdf", ".docx", ".csv", "کد", "اسکریپت", "ویرایش", "پچ", "ذخیره کن", "ذخیره",
+        "find", "read", "list", ".pdf", ".docx", ".xlsx", ".csv", "کد", "اسکریپت", "ویرایش", "پچ", "ذخیره کن", "ذخیره",
         "پیدا کن", "جستجو", "جست‌وجو", "حذف", "سطل", "کپی", "جابجا", "تغییر نام", "ساختار",
         "بساز", "بسازی", "برام بساز", "دسکتاپ", "دکستاپ",
         "file", "folder", "dir", "read file", "write file", "edit file", "patch", "grep", "glob",
@@ -72,7 +76,14 @@ _GROUP_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
     )),
     ("web", (
         "در وب", "توی وب", "وب‌گردی", "وبسایت", "وب‌سایت", "اینترنت", "گوگل", "سرچ", "جستجو", "جست‌وجو", "سایت", "لینک", "مستندات", "گیت", "گیت‌هاب",
-        "search", "web", "http", "https", "url", "docs", "github", "fetch",
+        "مرورگر", "کروم", "صفحه وب", "search", "web", "http", "https", "url", "docs", "github", "fetch", "browse",
+    )),
+    ("mcp", (
+        "mcp", "سرور mcp", "ابزار خارجی", "پروتکل mcp",
+    )),
+    ("automation", (
+        "اتوماسیون", "زمان‌بندی", "زمانبندی", "هر ساعت", "هر روز", "دوره‌ای", "خودکار اجرا",
+        "automation", "schedule", "cron", "recurring",
     )),
 )
 
@@ -302,8 +313,9 @@ class AgentEngine:
     SYSTEM_GUIDANCE = (
         "You are Desk Pilot, a careful operational desktop and coding assistant. Use tools when needed. "
         "Relative paths refer to the active workspace; extra allowed folders obey read-only/read-write rules. "
-        "Prefer code_outline + read_file_range + patch_file over rewriting whole files. For images (.png/.jpg/.webp/.bmp), use read_image. "
-        "For web lookups use web_search / fetch_url. For git status/diff/log use git_inspect. "
+        "Prefer code_outline + read_file_range + patch_file over rewriting whole files. For images (.png/.jpg/.webp/.bmp), use read_image. For .pdf/.docx/.xlsx use read_document. "
+        "After editing code in a project, run verify_project and fix failures before finishing. "
+        "For web lookups use web_search / fetch_url / browse_page. For git status/diff/log use git_inspect. "
         "For shell work use run_command (PowerShell); read-only commands auto-run, destructive ones are blocked. "
         "Desktop tools work only when Desktop Control mode is enabled. "
         "Never claim an action succeeded unless the tool result confirms it. "
@@ -338,10 +350,19 @@ class AgentEngine:
             "read_file": {"type": "object", "properties": {"path": {"type": "string", "description": "File path inside allowed folders."}}, "required": ["path"], "additionalProperties": False},
             "read_file_range": {"type": "object", "properties": {"path": {"type": "string"}, "start_line": {"type": "integer", "minimum": 1}, "end_line": {"type": "integer", "minimum": 1}}, "required": ["path"], "additionalProperties": False},
             "read_image": {"type": "object", "properties": {"path": {"type": "string", "description": "Image file path inside allowed folders."}}, "required": ["path"], "additionalProperties": False},
+            "read_document": {"type": "object", "properties": {"path": {"type": "string"}, "start_page": {"type": "integer", "minimum": 1}, "end_page": {"type": "integer", "minimum": 1}, "max_rows": {"type": "integer", "minimum": 1, "maximum": 1000}}, "required": ["path"], "additionalProperties": False},
             "code_outline": {"type": "object", "properties": {"path": {"type": "string", "description": "Source or markdown file path inside allowed folders."}}, "required": ["path"], "additionalProperties": False},
+            "repo_map": {"type": "object", "properties": {"path": {"type": "string"}}, "additionalProperties": False},
+            "verify_project": {"type": "object", "properties": {"path": {"type": "string"}}, "additionalProperties": False},
             "git_inspect": {"type": "object", "properties": {"action": {"type": "string", "enum": ["status", "diff", "log"]}, "path": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 50}}, "required": ["action"], "additionalProperties": False},
             "web_search": {"type": "object", "properties": {"query": {"type": "string"}, "max_results": {"type": "integer", "minimum": 1, "maximum": 10}}, "required": ["query"], "additionalProperties": False},
             "fetch_url": {"type": "object", "properties": {"url": {"type": "string"}, "max_chars": {"type": "integer", "minimum": 500, "maximum": 40000}}, "required": ["url"], "additionalProperties": False},
+            "browse_page": {"type": "object", "properties": {"url": {"type": "string"}, "action": {"type": "string", "enum": ["inspect", "screenshot"]}, "output_path": {"type": "string"}}, "required": ["url"], "additionalProperties": False},
+            "mcp_list_servers": {"type": "object", "properties": {"server": {"type": "string"}}, "additionalProperties": False},
+            "mcp_call_tool": {"type": "object", "properties": {"server": {"type": "string"}, "tool": {"type": "string"}, "arguments": {"type": "object"}}, "required": ["server", "tool"], "additionalProperties": False},
+            "create_automation": {"type": "object", "properties": {"name": {"type": "string"}, "prompt": {"type": "string"}, "interval_minutes": {"type": "integer", "minimum": 1, "maximum": 10080}}, "required": ["name", "prompt", "interval_minutes"], "additionalProperties": False},
+            "list_automations": {"type": "object", "properties": {}, "additionalProperties": False},
+            "delete_automation": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"], "additionalProperties": False},
             "start_background_task": {"type": "object", "properties": {"command": {"type": "string"}, "cwd": {"type": "string"}}, "required": ["command"], "additionalProperties": False},
             "read_background_task": {"type": "object", "properties": {"task_id": {"type": "string"}, "tail_lines": {"type": "integer", "minimum": 1, "maximum": 200}}, "required": ["task_id"], "additionalProperties": False},
             "stop_background_task": {"type": "object", "properties": {"task_id": {"type": "string"}}, "required": ["task_id"], "additionalProperties": False},
@@ -416,6 +437,7 @@ class AgentEngine:
         include_tools: set[str] | frozenset[str] | None = None,
         exclude_tools: set[str] | frozenset[str] | None = None,
         worker_router: Callable[[], ProviderRouter] | None = None,
+        on_text_chunk: Callable[[str], None] | None = None,
     ) -> AgentRunResult:
         def notify(kind: str, detail: str = "") -> None:
             if state_handler is not None:
@@ -448,6 +470,10 @@ class AgentEngine:
             folders = "; ".join(f"{f.path} ({f.mode.value})" for f in root_tool.workspace.allowed_folders())
             guidance += (f"\nAllowed folders (use absolute paths, search them with glob_files/grep_files): {folders}. "
                          "For anything elsewhere, ask the user to add that folder in the app.")
+            if self.workspace_root is not None and any(s["function"]["name"] == "repo_map" for s in schemas):
+                repo_summary = build_repo_map_text(self.workspace_root, max_files=25, max_chars=1200)
+                if repo_summary and repo_summary != "(empty directory)":
+                    guidance += f"\nWorkspace Repo Map:\n{repo_summary}"
         history = [dict(message) for message in messages]
         if not history or history[0].get("role") != "system":
             history.insert(0, {"role": "system", "content": guidance, "_base": ""})
@@ -533,6 +559,11 @@ class AgentEngine:
                     )
             if not response.tool_calls:
                 content = response.content.strip() or "مدل پاسخ متنی برنگرداند."
+                if on_text_chunk is not None and content:
+                    try:
+                        on_text_chunk(content)
+                    except Exception:
+                        pass
                 if finish_gate is not None and nudges < max_nudges:
                     try:
                         reason = finish_gate()

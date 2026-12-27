@@ -4,7 +4,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QScrollArea, QTabWidget, QVBoxLayout, QWidget,
+    QComboBox, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QScrollArea, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from my_ai_agent.ui.upgrade_panel import DiffHighlighter
@@ -75,9 +75,10 @@ class CollapsibleActionCard(QFrame):
 
 
 class ActionsPanel(QFrame):
-    """Live panel showing what the agent read/ran, its TODO plan, cumulative diff, and Rollback All."""
+    """Live panel showing what the agent read/ran, its TODO plan, cumulative diff, per-file revert, and Rollback All."""
 
     rollback_all_requested = Signal()
+    file_revert_requested = Signal(str)
     memory_delete_requested = Signal(str)
     skill_delete_requested = Signal(str)
     memory_refresh_requested = Signal()
@@ -143,6 +144,15 @@ class ActionsPanel(QFrame):
         mono.setPointSize(9)
         self.diff_view.setFont(mono)
         DiffHighlighter(self.diff_view.document())
+        file_row = QHBoxLayout()
+        self.changed_files_combo = QComboBox()
+        self.changed_files_combo.setMinimumWidth(160)
+        self.revert_file_button = QPushButton("بازگردانی فایل انتخاب‌شده")
+        self.revert_file_button.setEnabled(False)
+        self.revert_file_button.clicked.connect(self._emit_revert_selected)
+        file_row.addWidget(self.changed_files_combo, 1)
+        file_row.addWidget(self.revert_file_button)
+        diff_layout.addLayout(file_row)
         diff_layout.addWidget(self.diff_view, 1)
         self.rollback_all_button = QPushButton("↩ بازگردانی همه")
         self.rollback_all_button.setObjectName("stopButton")
@@ -208,6 +218,16 @@ class ActionsPanel(QFrame):
         if diff_text.strip():
             self.diff_view.setPlainText(diff_text)
         self.rollback_all_button.setEnabled(can_rollback)
+        import re
+        files = sorted({m.group(1) for m in re.finditer(r"^\+\+\+ b/(.+)$", diff_text, re.M)})
+        self.changed_files_combo.clear()
+        self.changed_files_combo.addItems(files)
+        self.revert_file_button.setEnabled(bool(files) and can_rollback)
+
+    def _emit_revert_selected(self) -> None:
+        path = self.changed_files_combo.currentText().strip()
+        if path:
+            self.file_revert_requested.emit(path)
 
     def set_memory_and_skills(self, memories: list[dict], skills: list[dict]) -> None:
         from PySide6.QtWidgets import QListWidgetItem

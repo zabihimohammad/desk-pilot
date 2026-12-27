@@ -71,6 +71,11 @@ def render_markdown(content: str) -> str:
                       '<pre dir="ltr" align="left" style="white-space:pre-wrap;background:#0f1012;padding:12px;border-radius:8px;"><code dir="ltr">',
                       rendered)
     rendered = rendered.replace("<code>", '<code dir="ltr">')
+    rendered = re.sub(
+        r"(?<![\"'>/\\])([A-Za-z]:\\[^\s<\"']+\.[A-Za-z0-9]{1,8})",
+        lambda m: f'<a href="file:///{m.group(1).replace(chr(92), "/")}" style="color:#6ea8ff;">{m.group(1)}</a>',
+        rendered,
+    )
     for key, html_image in replacements.items():
         rendered = rendered.replace(key, html_image)
     return ('<div dir="rtl" align="right" style="font-family:Vazirmatn,Tahoma,Arial,Segoe UI,sans-serif;'

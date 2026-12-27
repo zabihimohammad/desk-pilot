@@ -9,15 +9,21 @@ from my_ai_agent.core.application.task_manager import TaskManager
 from my_ai_agent.core.models.registry import ProviderRegistry
 from my_ai_agent.core.security.permissions import PermissionPolicy
 from my_ai_agent.core.security.workspace import Workspace
+from my_ai_agent.core.automation import (
+    AutomationStore, CreateAutomationTool, DeleteAutomationTool, ListAutomationsTool,
+)
 from my_ai_agent.core.tools.app_source import ListAppSourceTool, ReadAppSourceTool, SearchAppSourceTool
+from my_ai_agent.core.tools.browser_tool import BrowsePageTool
 from my_ai_agent.core.tools.desktop_tools import (
     CaptureScreenshotTool, ClipboardTool, DesktopControlState, DesktopInputTool, ListWindowsTool, OpenTargetTool,
 )
+from my_ai_agent.core.tools.document_tools import ReadDocumentTool
 from my_ai_agent.core.tools.execution import ToolExecutionService
 from my_ai_agent.core.tools.fs_tools import (
     CodeOutlineTool, CopyMoveRenameTool, GitInspectTool, GlobFilesTool, GrepFilesTool,
-    PatchFileTool, ReadFileRangeTool, ReadImageTool, TrashFileTool,
+    PatchFileTool, ReadFileRangeTool, ReadImageTool, RepoMapTool, TrashFileTool, VerifyProjectTool,
 )
+from my_ai_agent.core.tools.mcp_client import McpCallTool, McpListServersTool, McpManager
 from my_ai_agent.core.tools.web_tools import FetchUrlTool, WebSearchTool
 from my_ai_agent.core.tools.git_checkpoint import GitCheckpointManager
 from my_ai_agent.core.tools.memory_skills import (
@@ -56,6 +62,9 @@ class ApplicationServices:
     checkpoints: GitCheckpointManager
     memory_store: MemoryStore
     skill_library: SkillLibrary
+    mcp_manager: McpManager
+    automations: AutomationStore
+    bg_tasks: BackgroundTaskManager
 
 
 def build_services(workspace_root: str | Path, database_path: str | Path | None = None) -> ApplicationServices:
@@ -68,6 +77,8 @@ def build_services(workspace_root: str | Path, database_path: str | Path | None 
     desktop_control = DesktopControlState(enabled=False)  # OFF by default
     shell_tool = RunCommandTool(workspace)
     bg_tasks = BackgroundTaskManager()
+    mcp_manager = McpManager(workspace.root / ".agent_data" / "mcp_servers.json")
+    automations = AutomationStore(workspace.root / ".agent_data" / "automations.db")
     plan_tool = UpdatePlanTool(events)
     checkpoints = GitCheckpointManager(workspace.root)
     memory_store = MemoryStore(workspace.root)
@@ -77,12 +88,16 @@ def build_services(workspace_root: str | Path, database_path: str | Path | None 
     for tool in (
         # Workspace & Codex-style file tools
         ListFilesTool(workspace), ReadFileTool(workspace), ReadFileRangeTool(workspace), ReadImageTool(workspace),
-        CodeOutlineTool(workspace), GitInspectTool(workspace),
+        ReadDocumentTool(workspace), CodeOutlineTool(workspace), RepoMapTool(workspace), GitInspectTool(workspace),
+        VerifyProjectTool(workspace),
         PatchFileTool(workspace), GlobFilesTool(workspace), GrepFilesTool(workspace),
         CopyMoveRenameTool(workspace), TrashFileTool(workspace),
         SearchFilesTool(workspace), FileInfoTool(workspace), CreateDirectoryTool(workspace), WriteFileTool(workspace),
-        # Web search & fetch (SSRF-guarded, untrusted-data wrapped)
-        WebSearchTool(), FetchUrlTool(),
+        # Web search, fetch & headless Chrome/Edge browser automation
+        WebSearchTool(), FetchUrlTool(), BrowsePageTool(workspace),
+        # MCP client & scheduled automations
+        McpListServersTool(mcp_manager), McpCallTool(mcp_manager),
+        CreateAutomationTool(automations), ListAutomationsTool(automations), DeleteAutomationTool(automations),
         # Shell, background tasks, planning, memory & self-improving skills
         shell_tool, StartBackgroundTaskTool(workspace, bg_tasks),
         ReadBackgroundTaskTool(bg_tasks), StopBackgroundTaskTool(bg_tasks),
@@ -118,4 +133,7 @@ def build_services(workspace_root: str | Path, database_path: str | Path | None 
         checkpoints=checkpoints,
         memory_store=memory_store,
         skill_library=skill_library,
+        mcp_manager=mcp_manager,
+        automations=automations,
+        bg_tasks=bg_tasks,
     )

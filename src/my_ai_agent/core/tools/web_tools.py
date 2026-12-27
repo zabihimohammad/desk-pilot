@@ -16,7 +16,7 @@ from my_ai_agent.core.tools.desktop_tools import wrap_untrusted_data
 
 DEFAULT_FETCH_CHARS = 12_000
 MAX_FETCH_BYTES = 1_500_000
-_USER_AGENT = "DeskPilot/0.34 (Windows; +https://github.com/zabihimohammad/desk-pilot)"
+_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
 
 def validate_public_http_url(raw_url: str) -> str:
@@ -92,28 +92,33 @@ class WebSearchTool:
             limit = max(1, min(10, int(arguments.get("max_results", 5))))
         except (TypeError, ValueError):
             limit = 5
-        search_url = "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote_plus(query)
+        search_url = "https://lite.duckduckgo.com/lite/?q=" + urllib.parse.quote_plus(query)
         try:
             body, _ = self._fetch_fn(search_url)
         except Exception as exc:
             return ToolResult(False, f"Web search failed: {type(exc).__name__}: {exc}")
 
         results: list[str] = []
-        pattern = re.compile(
-            r'<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>(.*?)</a>.*?'
-            r'(?:<a[^>]*class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</a>)?',
+        link_re = re.compile(
+            r'<a\b([^>]*\bclass=["\'][^"\']*(?:result-link|result__a)[^"\']*["\'][^>]*)>(.*?)</a>',
             re.I | re.S,
         )
-        for idx, match in enumerate(pattern.finditer(body), 1):
+        href_re = re.compile(r'\bhref=["\']([^"\']+)["\']', re.I)
+        for idx, match in enumerate(link_re.finditer(body), 1):
             if idx > limit:
                 break
-            raw_href = html.unescape(match.group(1))
+            attrs, inner = match.group(1), match.group(2)
+            href_m = href_re.search(attrs)
+            if not href_m:
+                continue
+            raw_href = html.unescape(href_m.group(1))
+            if raw_href.startswith("//"):
+                raw_href = "https:" + raw_href
             if "uddg=" in raw_href:
                 qs = urllib.parse.parse_qs(urllib.parse.urlparse(raw_href).query)
                 raw_href = qs.get("uddg", [raw_href])[0]
-            title = " ".join(_html_to_text(match.group(2)).split())
-            snippet = " ".join(_html_to_text(match.group(3) or "").split())
-            results.append(f"{idx}. {title}\n   URL: {raw_href}\n   {snippet}".strip())
+            title = " ".join(_html_to_text(inner).split())
+            results.append(f"{idx}. {title}\n   URL: {raw_href}")
 
         if not results:
             return ToolResult(True, f"No web results found for: {query}", {"query": query, "count": 0})

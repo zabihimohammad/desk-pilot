@@ -373,6 +373,7 @@ class AgentWorker(QObject):
                         if self.parallel and self.finish_gate is None else None
                     ),
                     recorder=recorder, state_handler=self._state_text,
+                    on_text_chunk=self.stream_chunk.emit,
                     action_handler=self.action_event.emit,
                     finish_gate=self.finish_gate, budget=self.budget,
                     include_tools=self.include_tools,
@@ -484,6 +485,9 @@ class MainWindow(QMainWindow):
         self._set_status("آماده به کار")
         self._init_monitoring_ui()
         self._refresh_upgrades()
+        self._automation_timer = QTimer(self)
+        self._automation_timer.timeout.connect(self._check_due_automations)
+        self._automation_timer.start(60_000)
         QTimer.singleShot(10_000, self._confirm_started_ok)
 
     def _build_ui(self) -> None:
@@ -670,6 +674,7 @@ class MainWindow(QMainWindow):
         # Pane 3 (Right): live Actions & Changes panel + Monitor sidebar
         self.actions_panel = ActionsPanel()
         self.actions_panel.rollback_all_requested.connect(self._rollback_all_checkpoint)
+        self.actions_panel.file_revert_requested.connect(self._revert_single_file)
         self.actions_panel.memory_refresh_requested.connect(self._refresh_memory_and_skills)
         self.actions_panel.memory_delete_requested.connect(self._delete_memory_item)
         self.actions_panel.skill_delete_requested.connect(self._delete_skill_item)
@@ -2405,9 +2410,51 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         self._monitor.stop()
+        if hasattr(self, "_automation_timer"):
+            self._automation_timer.stop()
+        try:
+            self._services.mcp_manager.close_all()
+            self._services.bg_tasks.stop_all()
+        except Exception:
+            pass
         if self._tray_icon is not None:
             self._tray_icon.hide()
         event.accept()
+
+    def _revert_single_file(self, rel_path: str) -> None:
+        import subprocess
+        from my_ai_agent.core.security.process_env import sanitized_environment
+        try:
+            proc = subprocess.run(
+                ["git", "checkout", "--", rel_path],
+                cwd=str(self._services.workspace.root),
+                env=sanitized_environment(),
+                capture_output=True, text=True, timeout=10,
+            )
+            if proc.returncode == 0:
+                self._log_activity(f"فایل {rel_path} به وضعیت قبل بازگردانده شد.")
+                diff_text = self._services.checkpoints.diff_all()
+                self.actions_panel.set_session_diff(diff_text, bool(self._last_checkpoint_id))
+            else:
+                QMessageBox.warning(self, "بازگردانی ناموفق", proc.stderr or proc.stdout or "خطا در بازگردانی فایل.")
+        except Exception as exc:
+            QMessageBox.warning(self, "بازگردانی ناموفق", str(exc))
+
+    def _check_due_automations(self) -> None:
+        if self._thread and self._thread.isRunning():
+            return
+        try:
+            due = self._services.automations.due_jobs()
+        except Exception:
+            return
+        if not due:
+            return
+        job = due[0]
+        self._services.automations.mark_ran(job.job_id, "triggered")
+        self._log_activity(f"⏰ اجرای اتوماسیون زمان‌بندی‌شده: {job.name}")
+        self._notify_tray("اتوماسیون Desk Pilot", f"اجرای خودکار: {job.name}")
+        self.prompt_edit.setPlainText(job.prompt)
+        self._start_agent()
 
 
 def main() -> int:

@@ -11,8 +11,10 @@ from typing import Any
 
 DELEGATE_TOOL = "delegate_tasks"
 READ_ONLY_TOOLS = frozenset({
-    "list_files", "read_file", "read_file_range", "read_image", "code_outline", "git_inspect",
-    "web_search", "fetch_url", "read_background_task",
+    "list_files", "read_file", "read_file_range", "read_image", "read_document",
+    "code_outline", "repo_map", "git_inspect",
+    "web_search", "fetch_url", "browse_page", "mcp_list_servers", "list_automations",
+    "read_background_task",
     "glob_files", "grep_files", "search_files", "file_info",
 })
 MAX_TASKS, MAX_PARALLEL = 4, 3

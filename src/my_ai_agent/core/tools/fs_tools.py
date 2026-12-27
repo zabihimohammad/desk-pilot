@@ -627,3 +627,126 @@ class GitInspectTool:
         if len(out) > MAX_RANGE_CHARS:
             out = out[:MAX_RANGE_CHARS] + "\n… [truncated]"
         return ToolResult(proc.returncode == 0, out, {"action": action, "returncode": proc.returncode})
+
+
+_REPO_SKIP_DIRS = frozenset({".git", ".venv", "venv", "__pycache__", ".pytest_cache", "node_modules", ".update_backups", "dist", "build"})
+
+
+def build_repo_map_text(root: Path, *, max_files: int = 80, max_chars: int = 6000) -> str:
+    """Build a compact directory + Python symbol map of a project root."""
+    if not root.is_dir():
+        return ""
+    lines: list[str] = []
+    count = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in _REPO_SKIP_DIRS and not d.startswith("."))
+        for fname in sorted(filenames):
+            if fname.startswith("."):
+                continue
+            fpath = Path(dirpath) / fname
+            try:
+                rel = fpath.relative_to(root).as_posix()
+            except ValueError:
+                rel = str(fpath)
+            count += 1
+            if count > max_files:
+                lines.append(f"… (truncated after {max_files} files)")
+                return "\n".join(lines)[:max_chars]
+            if fpath.suffix.casefold() == ".py" and fpath.stat().st_size <= 200_000:
+                try:
+                    tree = ast.parse(fpath.read_text(encoding="utf-8", errors="replace"))
+                    syms = [
+                        n.name for n in tree.body
+                        if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                    ][:8]
+                    suffix = f" -> {', '.join(syms)}" if syms else ""
+                except SyntaxError:
+                    suffix = " (syntax error)"
+            else:
+                suffix = ""
+            lines.append(f"- {rel}{suffix}")
+            if sum(len(x) + 1 for x in lines) >= max_chars:
+                return "\n".join(lines)[:max_chars]
+    return "\n".join(lines) if lines else "(empty directory)"
+
+
+class RepoMapTool:
+    """Generate a compact project map of files and top-level symbols to save tokens."""
+
+    def __init__(self, workspace: Workspace) -> None:
+        self.workspace = workspace
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            "repo_map",
+            "Generate a compact map of files and top-level Python symbols in the workspace or an allowed folder.",
+            ActionRisk.READ,
+        )
+
+    def execute(self, arguments: dict[str, Any]) -> ToolResult:
+        rel = str(arguments.get("path", ".")).strip() or "."
+        try:
+            target = self.workspace.resolve(rel, write=False)
+        except WorkspaceViolation as exc:
+            return ToolResult(False, str(exc))
+        if not target.is_dir():
+            return ToolResult(False, f"Directory does not exist: {rel}")
+        text = build_repo_map_text(target)
+        return ToolResult(True, text, {"path": rel})
+
+
+class VerifyProjectTool:
+    """Auto-detect and run tests/syntax checks on a workspace project before finishing."""
+
+    def __init__(self, workspace: Workspace) -> None:
+        self.workspace = workspace
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            "verify_project",
+            "Run the project's test suite or syntax verification (pytest / py_compile / npm test) inside an allowed folder.",
+            ActionRisk.EXECUTE,
+        )
+
+    def execute(self, arguments: dict[str, Any]) -> ToolResult:
+        import sys
+        rel = str(arguments.get("path", ".")).strip() or "."
+        try:
+            target = self.workspace.resolve(rel, write=False)
+        except WorkspaceViolation as exc:
+            return ToolResult(False, str(exc))
+        if not target.is_dir():
+            return ToolResult(False, f"Directory does not exist: {rel}")
+
+        if (target / "tests").is_dir() or (target / "pyproject.toml").is_file():
+            cmd = [sys.executable, "-m", "pytest", "-q"]
+            kind = "pytest"
+        elif (target / "package.json").is_file():
+            cmd = ["npm", "test", "--silent"]
+            kind = "npm_test"
+        else:
+            py_files = [str(p) for p in list(target.rglob("*.py"))[:60] if not any(part in _REPO_SKIP_DIRS for part in p.parts)]
+            if not py_files:
+                return ToolResult(True, "No Python tests or package.json found; nothing to verify.", {"kind": "none"})
+            cmd = [sys.executable, "-m", "py_compile", *py_files]
+            kind = "py_compile"
+
+        env = sanitized_environment()
+        env["QT_QPA_PLATFORM"] = "offscreen"
+        try:
+            proc = subprocess.run(
+                cmd, cwd=str(target), env=env,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
+            )
+        except Exception as exc:
+            return ToolResult(False, f"Verification ({kind}) failed to run: {type(exc).__name__}: {exc}")
+        out = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip() or "(no output)"
+        if len(out) > MAX_RANGE_CHARS:
+            out = out[-MAX_RANGE_CHARS:]
+        return ToolResult(
+            proc.returncode == 0,
+            f"[{kind}] exit={proc.returncode}\n{out}",
+            {"kind": kind, "returncode": proc.returncode},
+        )
