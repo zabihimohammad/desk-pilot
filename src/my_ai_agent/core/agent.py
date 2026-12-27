@@ -75,7 +75,7 @@ _GROUP_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "لینک", "سایت", "مرورگر", "screenshot", "window", "clipboard", "click", "type", "open url", "http",
     )),
     ("web", (
-        "در وب", "توی وب", "وب‌گردی", "وبسایت", "وب‌سایت", "اینترنت", "گوگل", "سرچ", "جستجو", "جست‌وجو", "سایت", "لینک", "مستندات", "گیت", "گیت‌هاب",
+        "در وب", "توی وب", "به وب", "از وب", "با وب", "وب‌گردی", "وبسایت", "وب‌سایت", "اینترنت", "گوگل", "سرچ", "جستجو", "جست‌وجو", "سایت", "لینک", "مستندات", "گیت", "گیت‌هاب",
         "مرورگر", "کروم", "صفحه وب", "search", "web", "http", "https", "url", "docs", "github", "fetch", "browse",
     )),
     ("mcp", (
@@ -305,8 +305,11 @@ class AgentEngine:
     """Bounded tool-calling loop shared by Groq, Gemini, Vaaya, OpenRouter, Custom OpenAI, and Ollama providers."""
 
     COMPACT_SYSTEM_GUIDANCE = (
-        "You are Desk Pilot, a helpful desktop assistant. Respond clearly and concisely in the user's language. "
-        "No tools are attached for this conversational message; never claim to have edited files or executed actions. "
+        "You are Desk Pilot, a helpful desktop assistant with built-in tools for files/PDF/Word/Excel/images (OCR+Vision), "
+        "PowerShell & background tasks, web search & headless Chrome browsing (web_search, fetch_url, browse_page), "
+        "Git inspection, MCP servers, scheduled automations, and opt-in desktop control. "
+        "Respond clearly and concisely in the user's language. "
+        "No tools are attached for this conversational message; never claim to have edited files or executed actions now. "
         "Approvals happen only in pop-up dialogs, never by typing in chat."
     )
 
