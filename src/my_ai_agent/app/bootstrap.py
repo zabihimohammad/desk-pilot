@@ -13,7 +13,7 @@ from my_ai_agent.core.automation import (
     AutomationStore, CreateAutomationTool, DeleteAutomationTool, ListAutomationsTool,
 )
 from my_ai_agent.core.tools.app_source import ListAppSourceTool, ReadAppSourceTool, SearchAppSourceTool
-from my_ai_agent.core.tools.browser_tool import BrowsePageTool
+from my_ai_agent.core.tools.browser_tool import BrowsePageTool, BrowserActionTool, InteractiveBrowserSession
 from my_ai_agent.core.tools.desktop_tools import (
     CaptureScreenshotTool, ClipboardTool, DesktopControlState, DesktopInputTool, ListWindowsTool, OpenTargetTool,
 )
@@ -65,6 +65,7 @@ class ApplicationServices:
     mcp_manager: McpManager
     automations: AutomationStore
     bg_tasks: BackgroundTaskManager
+    browser_session: InteractiveBrowserSession
 
 
 def build_services(workspace_root: str | Path, database_path: str | Path | None = None) -> ApplicationServices:
@@ -79,6 +80,7 @@ def build_services(workspace_root: str | Path, database_path: str | Path | None 
     bg_tasks = BackgroundTaskManager()
     mcp_manager = McpManager(workspace.root / ".agent_data" / "mcp_servers.json")
     automations = AutomationStore(workspace.root / ".agent_data" / "automations.db")
+    browser_session = InteractiveBrowserSession(workspace.root / ".agent_data" / "browser_profile")
     plan_tool = UpdatePlanTool(events)
     checkpoints = GitCheckpointManager(workspace.root)
     memory_store = MemoryStore(workspace.root)
@@ -93,8 +95,8 @@ def build_services(workspace_root: str | Path, database_path: str | Path | None 
         PatchFileTool(workspace), GlobFilesTool(workspace), GrepFilesTool(workspace),
         CopyMoveRenameTool(workspace), TrashFileTool(workspace),
         SearchFilesTool(workspace), FileInfoTool(workspace), CreateDirectoryTool(workspace), WriteFileTool(workspace),
-        # Web search, fetch & headless Chrome/Edge browser automation
-        WebSearchTool(), FetchUrlTool(), BrowsePageTool(workspace),
+        # Web search, fetch & Chrome/Edge browser automation (headless + interactive CDP)
+        WebSearchTool(), FetchUrlTool(), BrowsePageTool(workspace), BrowserActionTool(workspace, browser_session),
         # MCP client & scheduled automations
         McpListServersTool(mcp_manager), McpCallTool(mcp_manager),
         CreateAutomationTool(automations), ListAutomationsTool(automations), DeleteAutomationTool(automations),
@@ -136,4 +138,5 @@ def build_services(workspace_root: str | Path, database_path: str | Path | None 
         mcp_manager=mcp_manager,
         automations=automations,
         bg_tasks=bg_tasks,
+        browser_session=browser_session,
     )

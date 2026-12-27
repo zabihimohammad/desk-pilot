@@ -2415,6 +2415,7 @@ class MainWindow(QMainWindow):
         try:
             self._services.mcp_manager.close_all()
             self._services.bg_tasks.stop_all()
+            self._services.browser_session.close()
         except Exception:
             pass
         if self._tray_icon is not None:

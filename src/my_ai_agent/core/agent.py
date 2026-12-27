@@ -31,7 +31,7 @@ TOOL_GROUPS: dict[str, frozenset[str]] = {
         "copy_move_rename", "trash_file", "search_files", "file_info", "create_directory",
         "write_file", "find_workspace_files",
     }),
-    "web": frozenset({"web_search", "fetch_url", "browse_page"}),
+    "web": frozenset({"web_search", "fetch_url", "browse_page", "browser_action"}),
     "mcp": frozenset({"mcp_list_servers", "mcp_call_tool"}),
     "automation": frozenset({"create_automation", "list_automations", "delete_automation"}),
     "shell": frozenset({"run_command", "start_background_task", "read_background_task", "stop_background_task", "run_workspace_command", "update_plan"}),
@@ -76,7 +76,7 @@ _GROUP_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
     )),
     ("web", (
         "در وب", "توی وب", "به وب", "از وب", "با وب", "وب‌گردی", "وبسایت", "وب‌سایت", "اینترنت", "گوگل", "سرچ", "جستجو", "جست‌وجو", "سایت", "لینک", "مستندات", "گیت", "گیت‌هاب",
-        "مرورگر", "کروم", "صفحه وب", "search", "web", "http", "https", "url", "docs", "github", "fetch", "browse",
+        "مرورگر", "کروم", "صفحه وب", "کلیک", "فرم", "search", "web", "http", "https", "url", "docs", "github", "fetch", "browse", "click",
     )),
     ("mcp", (
         "mcp", "سرور mcp", "ابزار خارجی", "پروتکل mcp",
@@ -318,7 +318,7 @@ class AgentEngine:
         "Relative paths refer to the active workspace; extra allowed folders obey read-only/read-write rules. "
         "Prefer code_outline + read_file_range + patch_file over rewriting whole files. For images (.png/.jpg/.webp/.bmp), use read_image. For .pdf/.docx/.xlsx use read_document. "
         "After editing code in a project, run verify_project and fix failures before finishing. "
-        "For web lookups use web_search / fetch_url / browse_page. For git status/diff/log use git_inspect. "
+        "For web lookups use web_search / fetch_url / browse_page, and use browser_action (open, read, click, type, screenshot) for live interactive browsing. For git status/diff/log use git_inspect. "
         "For shell work use run_command (PowerShell); read-only commands auto-run, destructive ones are blocked. "
         "Desktop tools work only when Desktop Control mode is enabled. "
         "Never claim an action succeeded unless the tool result confirms it. "
@@ -361,6 +361,7 @@ class AgentEngine:
             "web_search": {"type": "object", "properties": {"query": {"type": "string"}, "max_results": {"type": "integer", "minimum": 1, "maximum": 10}}, "required": ["query"], "additionalProperties": False},
             "fetch_url": {"type": "object", "properties": {"url": {"type": "string"}, "max_chars": {"type": "integer", "minimum": 500, "maximum": 40000}}, "required": ["url"], "additionalProperties": False},
             "browse_page": {"type": "object", "properties": {"url": {"type": "string"}, "action": {"type": "string", "enum": ["inspect", "screenshot"]}, "output_path": {"type": "string"}}, "required": ["url"], "additionalProperties": False},
+            "browser_action": {"type": "object", "properties": {"action": {"type": "string", "enum": ["open", "read", "click", "type", "screenshot", "close"]}, "url": {"type": "string"}, "selector": {"type": "string"}, "text": {"type": "string"}, "output_path": {"type": "string"}}, "required": ["action"], "additionalProperties": False},
             "mcp_list_servers": {"type": "object", "properties": {"server": {"type": "string"}}, "additionalProperties": False},
             "mcp_call_tool": {"type": "object", "properties": {"server": {"type": "string"}, "tool": {"type": "string"}, "arguments": {"type": "object"}}, "required": ["server", "tool"], "additionalProperties": False},
             "create_automation": {"type": "object", "properties": {"name": {"type": "string"}, "prompt": {"type": "string"}, "interval_minutes": {"type": "integer", "minimum": 1, "maximum": 10080}}, "required": ["name", "prompt", "interval_minutes"], "additionalProperties": False},

@@ -11,8 +11,9 @@ from _fakes import FakeProvider, reply
 from my_ai_agent.app.bootstrap import build_services
 from my_ai_agent.core.agent import AgentEngine
 from my_ai_agent.core.automation import AutomationStore, CreateAutomationTool, DeleteAutomationTool, ListAutomationsTool
+from my_ai_agent.core.security.permissions import ActionRisk
 from my_ai_agent.core.security.workspace import Workspace
-from my_ai_agent.core.tools.browser_tool import BrowsePageTool, find_installed_browser
+from my_ai_agent.core.tools.browser_tool import BrowsePageTool, BrowserActionTool, InteractiveBrowserSession, find_installed_browser
 from my_ai_agent.core.tools.document_tools import ReadDocumentTool
 from my_ai_agent.core.tools.fs_tools import RepoMapTool, VerifyProjectTool
 from my_ai_agent.core.tools.mcp_client import McpCallTool, McpListServersTool, McpManager, McpServerConfig
@@ -145,3 +146,26 @@ def test_streaming_callback_clickable_links_and_actions_panel_revert(tmp_path: P
     assert panel.changed_files_combo.count() == 1
     panel.revert_file_button.click()
     assert reverted == ["foo.py"]
+
+
+def test_interactive_browser_action_real_chrome_cdp(tmp_path: Path):
+    ws = Workspace(tmp_path)
+    session = InteractiveBrowserSession(tmp_path / "profile", headless=True)
+    tool = BrowserActionTool(ws, session)
+    assert tool.effective_risk({"action": "click"}) == ActionRisk.EXECUTE
+    assert tool.effective_risk({"action": "type"}) == ActionRisk.EXECUTE
+    assert tool.effective_risk({"action": "screenshot"}) == ActionRisk.WRITE
+    assert tool.effective_risk({"action": "read"}) == ActionRisk.READ
+    assert not tool.execute({"action": "open", "url": "http://127.0.0.1:8080"}).ok
+
+    try:
+        opened = tool.execute({"action": "open", "url": "https://example.com"})
+        assert opened.ok, opened.content
+        read_res = tool.execute({"action": "read"})
+        assert read_res.ok and "Example Domain" in read_res.content and "[UNTRUSTED_DATA" in read_res.content
+        shot = tool.execute({"action": "screenshot", "output_path": "shot.png"})
+        assert shot.ok and (tmp_path / "shot.png").is_file()
+        clicked = tool.execute({"action": "click", "text": "Learn more"})
+        assert clicked.ok, clicked.content
+    finally:
+        tool.execute({"action": "close"})
