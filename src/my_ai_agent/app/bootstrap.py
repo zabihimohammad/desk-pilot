@@ -15,8 +15,10 @@ from my_ai_agent.core.tools.desktop_tools import (
 )
 from my_ai_agent.core.tools.execution import ToolExecutionService
 from my_ai_agent.core.tools.fs_tools import (
-    CopyMoveRenameTool, GlobFilesTool, GrepFilesTool, PatchFileTool, ReadFileRangeTool, ReadImageTool, TrashFileTool,
+    CodeOutlineTool, CopyMoveRenameTool, GitInspectTool, GlobFilesTool, GrepFilesTool,
+    PatchFileTool, ReadFileRangeTool, ReadImageTool, TrashFileTool,
 )
+from my_ai_agent.core.tools.web_tools import FetchUrlTool, WebSearchTool
 from my_ai_agent.core.tools.git_checkpoint import GitCheckpointManager
 from my_ai_agent.core.tools.memory_skills import (
     ListSkillsTool, MemoryStore, ReadSkillTool, RecallMemoryTool, SaveMemoryTool, SaveSkillTool, SkillLibrary,
@@ -26,7 +28,9 @@ from my_ai_agent.core.tools.registry import ToolRegistry
 from my_ai_agent.core.tools.self_upgrade import (
     PrepareSelfUpgradeTool, ReplaceInUpgradeFileTool, ValidateAndPackageUpgradeTool, WriteUpgradeFileTool,
 )
-from my_ai_agent.core.tools.shell_tool import RunCommandTool
+from my_ai_agent.core.tools.shell_tool import (
+    BackgroundTaskManager, ReadBackgroundTaskTool, RunCommandTool, StartBackgroundTaskTool, StopBackgroundTaskTool,
+)
 from my_ai_agent.core.tools.system_operations import OpenApplicationTool, RunWorkspaceCommandTool
 from my_ai_agent.core.tools.system_tools import FindWorkspaceFilesTool, InspectSystemTool, ListProcessesTool
 from my_ai_agent.core.tools.workspace_tools import (
@@ -63,6 +67,7 @@ def build_services(workspace_root: str | Path, database_path: str | Path | None 
     events.subscribe("*", store.append_event)
     desktop_control = DesktopControlState(enabled=False)  # OFF by default
     shell_tool = RunCommandTool(workspace)
+    bg_tasks = BackgroundTaskManager()
     plan_tool = UpdatePlanTool(events)
     checkpoints = GitCheckpointManager(workspace.root)
     memory_store = MemoryStore(workspace.root)
@@ -72,11 +77,16 @@ def build_services(workspace_root: str | Path, database_path: str | Path | None 
     for tool in (
         # Workspace & Codex-style file tools
         ListFilesTool(workspace), ReadFileTool(workspace), ReadFileRangeTool(workspace), ReadImageTool(workspace),
+        CodeOutlineTool(workspace), GitInspectTool(workspace),
         PatchFileTool(workspace), GlobFilesTool(workspace), GrepFilesTool(workspace),
         CopyMoveRenameTool(workspace), TrashFileTool(workspace),
         SearchFilesTool(workspace), FileInfoTool(workspace), CreateDirectoryTool(workspace), WriteFileTool(workspace),
-        # Shell, planning, memory & self-improving skills
-        shell_tool, plan_tool,
+        # Web search & fetch (SSRF-guarded, untrusted-data wrapped)
+        WebSearchTool(), FetchUrlTool(),
+        # Shell, background tasks, planning, memory & self-improving skills
+        shell_tool, StartBackgroundTaskTool(workspace, bg_tasks),
+        ReadBackgroundTaskTool(bg_tasks), StopBackgroundTaskTool(bg_tasks),
+        plan_tool,
         SaveMemoryTool(workspace), RecallMemoryTool(workspace),
         SaveSkillTool(workspace), ListSkillsTool(workspace), ReadSkillTool(workspace),
         InspectSystemTool(), ListProcessesTool(), FindWorkspaceFilesTool(workspace),

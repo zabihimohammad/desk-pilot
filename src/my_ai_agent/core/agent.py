@@ -24,11 +24,13 @@ MAX_INVALID_TOOL_TURNS = 3
 
 TOOL_GROUPS: dict[str, frozenset[str]] = {
     "files": frozenset({
-        "list_files", "read_file", "read_file_range", "read_image", "patch_file", "glob_files", "grep_files",
+        "list_files", "read_file", "read_file_range", "read_image", "code_outline", "git_inspect",
+        "patch_file", "glob_files", "grep_files",
         "copy_move_rename", "trash_file", "search_files", "file_info", "create_directory",
         "write_file", "find_workspace_files",
     }),
-    "shell": frozenset({"run_command", "run_workspace_command", "update_plan"}),
+    "web": frozenset({"web_search", "fetch_url"}),
+    "shell": frozenset({"run_command", "start_background_task", "read_background_task", "stop_background_task", "run_workspace_command", "update_plan"}),
     "system": frozenset({"inspect_system", "list_processes", "open_application"}),
     "memory": frozenset({"save_memory", "recall_memory", "save_skill", "list_skills", "read_skill"}),
     "desktop": frozenset({"list_windows", "capture_screenshot", "desktop_clipboard", "open_target", "desktop_input"}),
@@ -67,6 +69,10 @@ _GROUP_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("desktop", (
         "اسکرین", "عکس صفحه", "صفحه نمایش", "پنجره", "کلیپ", "کلیک", "تایپ", "موس",
         "لینک", "سایت", "مرورگر", "screenshot", "window", "clipboard", "click", "type", "open url", "http",
+    )),
+    ("web", (
+        "در وب", "توی وب", "وب‌گردی", "وبسایت", "وب‌سایت", "اینترنت", "گوگل", "سرچ", "جستجو", "جست‌وجو", "سایت", "لینک", "مستندات", "گیت", "گیت‌هاب",
+        "search", "web", "http", "https", "url", "docs", "github", "fetch",
     )),
 )
 
@@ -296,7 +302,8 @@ class AgentEngine:
     SYSTEM_GUIDANCE = (
         "You are Desk Pilot, a careful operational desktop and coding assistant. Use tools when needed. "
         "Relative paths refer to the active workspace; extra allowed folders obey read-only/read-write rules. "
-        "Prefer read_file_range + patch_file over rewriting whole files. For images (.png/.jpg/.webp/.bmp), use read_image. "
+        "Prefer code_outline + read_file_range + patch_file over rewriting whole files. For images (.png/.jpg/.webp/.bmp), use read_image. "
+        "For web lookups use web_search / fetch_url. For git status/diff/log use git_inspect. "
         "For shell work use run_command (PowerShell); read-only commands auto-run, destructive ones are blocked. "
         "Desktop tools work only when Desktop Control mode is enabled. "
         "Never claim an action succeeded unless the tool result confirms it. "
@@ -331,6 +338,13 @@ class AgentEngine:
             "read_file": {"type": "object", "properties": {"path": {"type": "string", "description": "File path inside allowed folders."}}, "required": ["path"], "additionalProperties": False},
             "read_file_range": {"type": "object", "properties": {"path": {"type": "string"}, "start_line": {"type": "integer", "minimum": 1}, "end_line": {"type": "integer", "minimum": 1}}, "required": ["path"], "additionalProperties": False},
             "read_image": {"type": "object", "properties": {"path": {"type": "string", "description": "Image file path inside allowed folders."}}, "required": ["path"], "additionalProperties": False},
+            "code_outline": {"type": "object", "properties": {"path": {"type": "string", "description": "Source or markdown file path inside allowed folders."}}, "required": ["path"], "additionalProperties": False},
+            "git_inspect": {"type": "object", "properties": {"action": {"type": "string", "enum": ["status", "diff", "log"]}, "path": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 50}}, "required": ["action"], "additionalProperties": False},
+            "web_search": {"type": "object", "properties": {"query": {"type": "string"}, "max_results": {"type": "integer", "minimum": 1, "maximum": 10}}, "required": ["query"], "additionalProperties": False},
+            "fetch_url": {"type": "object", "properties": {"url": {"type": "string"}, "max_chars": {"type": "integer", "minimum": 500, "maximum": 40000}}, "required": ["url"], "additionalProperties": False},
+            "start_background_task": {"type": "object", "properties": {"command": {"type": "string"}, "cwd": {"type": "string"}}, "required": ["command"], "additionalProperties": False},
+            "read_background_task": {"type": "object", "properties": {"task_id": {"type": "string"}, "tail_lines": {"type": "integer", "minimum": 1, "maximum": 200}}, "required": ["task_id"], "additionalProperties": False},
+            "stop_background_task": {"type": "object", "properties": {"task_id": {"type": "string"}}, "required": ["task_id"], "additionalProperties": False},
             "patch_file": {"type": "object", "properties": {"path": {"type": "string"}, "old_str": {"type": "string"}, "new_str": {"type": "string"}, "replace_all": {"type": "boolean"}}, "required": ["path", "old_str", "new_str"], "additionalProperties": False},
             "glob_files": {"type": "object", "properties": {"pattern": {"type": "string"}, "path": {"type": "string"}}, "required": ["pattern"], "additionalProperties": False},
             "grep_files": {"type": "object", "properties": {"pattern": {"type": "string"}, "path": {"type": "string"}, "glob": {"type": "string"}, "ignore_case": {"type": "boolean"}}, "required": ["pattern"], "additionalProperties": False},

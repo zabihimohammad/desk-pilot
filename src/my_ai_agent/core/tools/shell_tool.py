@@ -8,6 +8,7 @@ import signal
 import subprocess
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from threading import Event
 from typing import Any
@@ -260,3 +261,162 @@ class RunCommandTool:
             f"$ {command} (exit {proc.returncode})\n{output}",
             {"command": command, "returncode": proc.returncode, "readonly": is_readonly_command(command)},
         )
+
+
+class _BackgroundProc:
+    def __init__(self, task_id: str, command: str, proc: subprocess.Popen[str]) -> None:
+        self.task_id = task_id
+        self.command = command
+        self.proc = proc
+        self.lines: deque[str] = deque(maxlen=400)
+        self.lock = threading.Lock()
+        self._reader = threading.Thread(target=self._drain, daemon=True)
+        self._reader.start()
+
+    def _drain(self) -> None:
+        try:
+            if self.proc.stdout is not None:
+                for line in self.proc.stdout:
+                    with self.lock:
+                        self.lines.append(line.rstrip("\r\n"))
+        except Exception:
+            pass
+
+
+class BackgroundTaskManager:
+    """Thread-safe registry for background PowerShell processes started by the agent."""
+
+    def __init__(self) -> None:
+        self._tasks: dict[str, _BackgroundProc] = {}
+        self._seq = 0
+        self._lock = threading.Lock()
+
+    def start(self, command: str, cwd: str) -> str:
+        proc = subprocess.Popen(
+            ["powershell", "-NoProfile", "-Command", command],
+            cwd=cwd,
+            env=sanitized_environment(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        with self._lock:
+            self._seq += 1
+            task_id = f"bg-{self._seq}"
+            self._tasks[task_id] = _BackgroundProc(task_id, command, proc)
+            return task_id
+
+    def read(self, task_id: str, tail_lines: int = 50) -> tuple[bool, int | None, list[str]] | None:
+        with self._lock:
+            item = self._tasks.get(task_id)
+        if item is None:
+            return None
+        code = item.proc.poll()
+        with item.lock:
+            tail = list(item.lines)[-max(1, min(200, tail_lines)):]
+        return (code is None, code, tail)
+
+    def stop(self, task_id: str) -> bool:
+        with self._lock:
+            item = self._tasks.get(task_id)
+        if item is None:
+            return False
+        if item.proc.poll() is None:
+            item.proc.terminate()
+            try:
+                item.proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                item.proc.kill()
+        return True
+
+    def stop_all(self) -> None:
+        with self._lock:
+            ids = list(self._tasks)
+        for tid in ids:
+            self.stop(tid)
+
+
+class StartBackgroundTaskTool:
+    def __init__(self, workspace: Workspace, manager: BackgroundTaskManager) -> None:
+        self.workspace = workspace
+        self.manager = manager
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            "start_background_task",
+            "Start a long-running PowerShell command in the background (servers, watchers). Destructive commands are blocked; requires approval.",
+            ActionRisk.EXECUTE,
+        )
+
+    def execute(self, arguments: dict[str, Any]) -> ToolResult:
+        command = str(arguments.get("command", "")).strip()
+        if not command:
+            return ToolResult(False, "command is required.")
+        blocked = check_blocked_command(command)
+        if blocked:
+            return ToolResult(False, f"Blocked dangerous command ({blocked}): {command}")
+        rel_cwd = str(arguments.get("cwd", ".")).strip() or "."
+        try:
+            cwd = self.workspace.resolve(rel_cwd, write=False)
+        except WorkspaceViolation as exc:
+            return ToolResult(False, str(exc))
+        if not cwd.is_dir():
+            return ToolResult(False, f"Working directory does not exist: {rel_cwd}")
+        try:
+            task_id = self.manager.start(command, str(cwd))
+        except Exception as exc:
+            return ToolResult(False, f"Could not start background task: {type(exc).__name__}: {exc}")
+        return ToolResult(True, f"Background task started: {task_id} ($ {command})", {"task_id": task_id, "command": command})
+
+
+class ReadBackgroundTaskTool:
+    def __init__(self, manager: BackgroundTaskManager) -> None:
+        self.manager = manager
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            "read_background_task",
+            "Check status and recent output lines of a running or finished background task.",
+            ActionRisk.READ,
+        )
+
+    def execute(self, arguments: dict[str, Any]) -> ToolResult:
+        task_id = str(arguments.get("task_id", "")).strip()
+        if not task_id:
+            return ToolResult(False, "task_id is required.")
+        try:
+            tail_lines = int(arguments.get("tail_lines", 50))
+        except (TypeError, ValueError):
+            tail_lines = 50
+        info = self.manager.read(task_id, tail_lines=tail_lines)
+        if info is None:
+            return ToolResult(False, f"Unknown background task: {task_id}")
+        running, code, tail = info
+        state = "running" if running else f"exited ({code})"
+        body = "\n".join(tail) or "(no output yet)"
+        return ToolResult(True, f"[{task_id}] {state}\n{body}", {"task_id": task_id, "running": running, "returncode": code})
+
+
+class StopBackgroundTaskTool:
+    def __init__(self, manager: BackgroundTaskManager) -> None:
+        self.manager = manager
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            "stop_background_task",
+            "Stop a running background task by task_id. Requires approval.",
+            ActionRisk.EXECUTE,
+        )
+
+    def execute(self, arguments: dict[str, Any]) -> ToolResult:
+        task_id = str(arguments.get("task_id", "")).strip()
+        if not task_id:
+            return ToolResult(False, "task_id is required.")
+        if not self.manager.stop(task_id):
+            return ToolResult(False, f"Unknown background task: {task_id}")
+        return ToolResult(True, f"Stopped background task: {task_id}", {"task_id": task_id})

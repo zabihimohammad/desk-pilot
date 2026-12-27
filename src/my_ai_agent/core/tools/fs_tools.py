@@ -1,6 +1,7 @@
 """Codex-style filesystem tools: line-range read, exact patch with diff, glob, regex grep, copy/move/rename, and Recycle Bin delete."""
 from __future__ import annotations
 
+import ast
 import base64
 import ctypes
 import difflib
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from my_ai_agent.core.security.permissions import ActionRisk
+from my_ai_agent.core.security.process_env import sanitized_environment
 from my_ai_agent.core.security.workspace import is_internal, Workspace, WorkspaceViolation
 from my_ai_agent.core.tools.base import ToolResult, ToolSpec
 
@@ -510,3 +512,118 @@ class ReadImageTool:
                 "image_attachment": {"mime": mime, "data_b64": data_b64, "path": relative},
             },
         )
+
+
+class CodeOutlineTool:
+    """Summarize classes, functions, and headings in a source file with line numbers (saves tokens)."""
+
+    def __init__(self, workspace: Workspace) -> None:
+        self.workspace = workspace
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            "code_outline",
+            "List classes, methods, functions, or Markdown headings with line ranges in a file inside allowed folders.",
+            ActionRisk.READ,
+        )
+
+    def execute(self, arguments: dict[str, Any]) -> ToolResult:
+        relative = str(arguments.get("path", "")).strip()
+        if not relative:
+            return ToolResult(False, "path is required.")
+        try:
+            path = self.workspace.ensure_existing_file(relative)
+            if path.stat().st_size > MAX_PATCH_BYTES:
+                return ToolResult(False, f"File exceeds the {MAX_PATCH_BYTES}-byte limit.")
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except (WorkspaceViolation, FileNotFoundError, OSError) as exc:
+            return ToolResult(False, str(exc))
+
+        ext = path.suffix.casefold()
+        entries: list[str] = []
+        if ext == ".py":
+            try:
+                tree = ast.parse(text)
+            except SyntaxError as exc:
+                return ToolResult(False, f"SyntaxError at line {exc.lineno}: {exc.msg}")
+            for node in tree.body:
+                if isinstance(node, ast.ClassDef):
+                    end = getattr(node, "end_lineno", node.lineno)
+                    entries.append(f"class {node.name} (L{node.lineno}-L{end})")
+                    for child in node.body:
+                        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            cend = getattr(child, "end_lineno", child.lineno)
+                            args = ", ".join(a.arg for a in child.args.args)
+                            prefix = "async def" if isinstance(child, ast.AsyncFunctionDef) else "def"
+                            entries.append(f"  {prefix} {child.name}({args}) (L{child.lineno}-L{cend})")
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    end = getattr(node, "end_lineno", node.lineno)
+                    args = ", ".join(a.arg for a in node.args.args)
+                    prefix = "async def" if isinstance(node, ast.AsyncFunctionDef) else "def"
+                    entries.append(f"{prefix} {node.name}({args}) (L{node.lineno}-L{end})")
+        elif ext == ".md":
+            for idx, line in enumerate(text.splitlines(), 1):
+                if re.match(r"^#{1,6}\s+", line):
+                    entries.append(f"L{idx}: {line.strip()[:120]}")
+        else:
+            pat = re.compile(r"^\s*(?:export\s+)?(?:async\s+)?(?:class|function|interface|type|const\s+\w+\s*=\s*(?:async\s*)?\()\s*([A-Za-z_]\w*)?")
+            for idx, line in enumerate(text.splitlines(), 1):
+                if pat.match(line):
+                    entries.append(f"L{idx}: {line.strip()[:120]}")
+
+        total = len(text.splitlines())
+        body = "\n".join(entries[:250]) if entries else "(no top-level symbols or headings found)"
+        return ToolResult(True, f"{_display_path(self.workspace, path)} ({total} lines):\n{body}",
+                          {"path": relative, "symbols": len(entries), "total_lines": total})
+
+
+class GitInspectTool:
+    """Read-only git status, diff, and log inside an allowed folder."""
+
+    def __init__(self, workspace: Workspace) -> None:
+        self.workspace = workspace
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            "git_inspect",
+            "Run read-only git inspection (status, diff, log) inside an allowed folder.",
+            ActionRisk.READ,
+        )
+
+    def execute(self, arguments: dict[str, Any]) -> ToolResult:
+        action = str(arguments.get("action", "status")).strip().casefold()
+        if action not in {"status", "diff", "log"}:
+            return ToolResult(False, "action must be 'status', 'diff', or 'log'.")
+        rel = str(arguments.get("path", ".")).strip() or "."
+        try:
+            target = self.workspace.resolve(rel, write=False)
+        except WorkspaceViolation as exc:
+            return ToolResult(False, str(exc))
+        cwd = target if target.is_dir() else target.parent
+        if not cwd.exists():
+            return ToolResult(False, f"Directory does not exist: {rel}")
+        if action == "status":
+            cmd = ["git", "status", "-sb"]
+        elif action == "diff":
+            cmd = ["git", "diff"]
+            if target.is_file():
+                cmd += ["--", str(target)]
+        else:
+            try:
+                limit = max(1, min(50, int(arguments.get("limit", 10))))
+            except (TypeError, ValueError):
+                limit = 10
+            cmd = ["git", "log", f"-n{limit}", "--oneline"]
+        try:
+            proc = subprocess.run(
+                cmd, cwd=str(cwd), env=sanitized_environment(),
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
+            )
+        except Exception as exc:
+            return ToolResult(False, f"git {action} failed: {type(exc).__name__}: {exc}")
+        out = (proc.stdout or proc.stderr or "(no output)").strip()
+        if len(out) > MAX_RANGE_CHARS:
+            out = out[:MAX_RANGE_CHARS] + "\n… [truncated]"
+        return ToolResult(proc.returncode == 0, out, {"action": action, "returncode": proc.returncode})

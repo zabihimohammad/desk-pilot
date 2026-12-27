@@ -76,6 +76,9 @@ def _wrap(label: str, func):
         try:
             result = func(self, *args, **kwargs)
         except BaseException as exc:
+            if name == "OllamaProvider.list_models" and threading.current_thread().name == "monitor-slow":
+                event("offline " + name, logging.DEBUG, seconds=round(time.monotonic() - started, 2))
+                raise
             event("error " + name, logging.ERROR, seconds=round(time.monotonic() - started, 2),
                   error=f"{type(exc).__name__}: {exc}")
             log.debug("Traceback of %s", label, exc_info=True)

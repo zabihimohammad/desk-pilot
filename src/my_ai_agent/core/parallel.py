@@ -11,7 +11,9 @@ from typing import Any
 
 DELEGATE_TOOL = "delegate_tasks"
 READ_ONLY_TOOLS = frozenset({
-    "list_files", "read_file", "read_file_range", "read_image", "glob_files", "grep_files", "search_files", "file_info",
+    "list_files", "read_file", "read_file_range", "read_image", "code_outline", "git_inspect",
+    "web_search", "fetch_url", "read_background_task",
+    "glob_files", "grep_files", "search_files", "file_info",
 })
 MAX_TASKS, MAX_PARALLEL = 4, 3
 RESULT_BUDGET = 3_000  # the combined report must fit the tool-output history limit

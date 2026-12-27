@@ -216,7 +216,7 @@ class MonitorService:
                                       gpu.gpus, gpu.gpu_note)
                 self._set(system=merged)
         if self._ollama is not None:
-            status = self._guard("ollama", lambda: self._ollama.status(force=True))
+            status = self._guard("ollama", lambda: self._ollama.status(force=False))
             if status is not None:
                 self._set(ollama_running=status.running, ollama_installed=status.installed,
                           ollama_models=len(status.models), ollama_error=status.error)
