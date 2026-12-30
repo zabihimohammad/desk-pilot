@@ -76,7 +76,8 @@ _GROUP_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
     )),
     ("web", (
         "در وب", "توی وب", "به وب", "از وب", "با وب", "وب‌گردی", "وبسایت", "وب‌سایت", "اینترنت", "گوگل", "سرچ", "جستجو", "جست‌وجو", "سایت", "لینک", "مستندات", "گیت", "گیت‌هاب",
-        "مرورگر", "کروم", "صفحه وب", "کلیک", "فرم", "search", "web", "http", "https", "url", "docs", "github", "fetch", "browse", "click",
+        "مرورگر", "کروم", "صفحه وب", "کلیک", "فرم", "باز کن سایت", "وارد سایت", "توی سایت",
+        "search", "web", "http", "https", "url", "docs", "github", "fetch", "browse", "click",
     )),
     ("mcp", (
         "mcp", "سرور mcp", "ابزار خارجی", "پروتکل mcp",
@@ -306,7 +307,7 @@ class AgentEngine:
 
     COMPACT_SYSTEM_GUIDANCE = (
         "You are Desk Pilot, a helpful desktop assistant with built-in tools for files/PDF/Word/Excel/images (OCR+Vision), "
-        "PowerShell & background tasks, web search & headless Chrome browsing (web_search, fetch_url, browse_page), "
+        "PowerShell & background tasks, web search & embedded interactive web browser (web_search, fetch_url, browse_page, browser_action), "
         "Git inspection, MCP servers, scheduled automations, and opt-in desktop control. "
         "Respond clearly and concisely in the user's language. "
         "No tools are attached for this conversational message; never claim to have edited files or executed actions now. "

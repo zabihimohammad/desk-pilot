@@ -201,6 +201,7 @@ class InteractiveBrowserSession:
         self._proc: subprocess.Popen | None = None
         self._port: int | None = None
         self._cmd_id = 0
+        self.ui_bridge: Any | None = None
 
     def _free_port(self) -> int:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -303,6 +304,8 @@ class BrowserActionTool:
         action = str(arguments.get("action", "read")).strip().casefold()
         if action not in {"open", "read", "click", "type", "screenshot", "close"}:
             return ToolResult(False, "action must be one of: open, read, click, type, screenshot, close.")
+        if self.session.ui_bridge is not None and self.session.ui_bridge.is_available:
+            return self.session.ui_bridge.execute(action, arguments, self.workspace)
 
         try:
             if action == "close":

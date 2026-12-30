@@ -42,6 +42,7 @@ from my_ai_agent.core.tools.self_upgrade import PrepareSelfUpgradeTool, _project
 from my_ai_agent.core.upgrade.manager import UpgradeManager
 from my_ai_agent.ui.actions_panel import ActionsPanel
 from my_ai_agent.ui.approval_dialog import ApprovalDialog
+from my_ai_agent.ui.browser_panel import BrowserPanel
 from my_ai_agent.ui.command_palette import CommandPaletteDialog
 from my_ai_agent.ui.monitor_panel import PANEL_STYLE, ModelStatusBar, MonitorPanel
 from my_ai_agent.ui.upgrade_panel import UpgradePanel, UpgradeReviewDialog
@@ -654,6 +655,12 @@ class MainWindow(QMainWindow):
         bar_row = QHBoxLayout()
         bar_row.setSpacing(6)
         bar_row.addWidget(self.model_bar, 1)
+        self.browser_toggle_button = QPushButton("مرورگر")
+        self.browser_toggle_button.setObjectName("monitorToggle")
+        self.browser_toggle_button.setCheckable(True)
+        self.browser_toggle_button.setToolTip("نمایش / پنهان‌کردن پنل مرورگر وب داخلی")
+        self.browser_toggle_button.clicked.connect(self._toggle_browser_panel)
+        bar_row.addWidget(self.browser_toggle_button)
         self.actions_toggle_button = QPushButton("اقدامات")
         self.actions_toggle_button.setObjectName("monitorToggle")
         self.actions_toggle_button.setCheckable(True)
@@ -670,6 +677,12 @@ class MainWindow(QMainWindow):
         self.mini_mode_button.clicked.connect(self._toggle_mini_mode)
         bar_row.addWidget(self.mini_mode_button)
         chat_layout.addLayout(bar_row)
+
+        self.browser_panel = BrowserPanel()
+        self.browser_panel.setVisible(False)
+        self.browser_panel.visibility_changed.connect(self._on_browser_panel_visibility)
+        self._services.browser_session.ui_bridge = self.browser_panel.bridge
+        page_row.addWidget(self.browser_panel, 90)
 
         # Pane 3 (Right): live Actions & Changes panel + Monitor sidebar
         self.actions_panel = ActionsPanel()
@@ -2146,6 +2159,7 @@ class MainWindow(QMainWindow):
         commands = [
             ("گفتگوی جدید", "Ctrl+N", self._new_conversation),
             ("توقف اضطراری همه‌چیز", "Ctrl+Shift+Esc", self._emergency_stop),
+            ("نمایش / پنهان پنل مرورگر وب", "", self._toggle_browser_panel),
             ("نمایش / پنهان پنل اقدامات و تغییرات", "", self._toggle_actions_panel),
             ("نمایش / پنهان نوار پایش زنده", "", self._toggle_monitor_panel),
             ("تغییر حالت کنترل دسکتاپ", "", self._toggle_desktop_control),
@@ -2160,6 +2174,16 @@ class MainWindow(QMainWindow):
         dialog = CommandPaletteDialog(commands, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             dialog.execute_selected()
+
+    def _toggle_browser_panel(self) -> None:
+        visible = not self.browser_panel.isVisible()
+        self.browser_panel.setVisible(visible)
+
+    def _on_browser_panel_visibility(self, visible: bool) -> None:
+        if hasattr(self, "browser_toggle_button"):
+            self.browser_toggle_button.setChecked(visible)
+        if visible and not self.isMaximized() and self.width() < 1260:
+            self.resize(max(self.width(), 1260), self.height())
 
     def _toggle_actions_panel(self) -> None:
         visible = not self.actions_panel.isVisible()
@@ -2206,6 +2230,7 @@ class MainWindow(QMainWindow):
             self.conversation_sidebar.setVisible(False)
             self.monitor_panel.setVisible(False)
             self.actions_panel.setVisible(False)
+            self.browser_panel.setVisible(False)
             self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
             self.setMinimumSize(420, 360)
             self.resize(480, 520)
