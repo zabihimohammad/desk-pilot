@@ -118,9 +118,13 @@ class SearchFilesTool:
                 lines = safe.read_text(encoding="utf-8").splitlines()
             except (UnicodeDecodeError, OSError):
                 continue
+            try:
+                label = str(safe.relative_to(self.workspace.root))
+            except ValueError:
+                label = str(safe)
             for number, line in enumerate(lines, 1):
                 if query.casefold() in line.casefold():
-                    matches.append(f"{safe.relative_to(self.workspace.root)}:{number}: {line[:300]}")
+                    matches.append(f"{label}:{number}: {line[:300]}")
                     if len(matches) >= 200:
                         break
             if len(matches) >= 200:

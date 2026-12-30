@@ -4,6 +4,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import time
@@ -36,6 +37,7 @@ def _run_git(cwd: Path, *args: str, timeout: float = 20.0) -> subprocess.Complet
         timeout=timeout,
         check=False,
         env=sanitized_environment(),
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
     )
 
 
@@ -252,3 +254,46 @@ class GitCheckpointManager:
                 shutil.copy2(src, target)
                 restored += 1
         return True, f"همهٔ تغییرات بازگردانده شد ({restored} فایل بازیابی، {removed} فایل جدید حذف شد)."
+
+    def revert_file(self, checkpoint_id: str, rel_path: str) -> tuple[bool, str]:
+        """Revert a single workspace file back to its state at ``checkpoint_id``."""
+        meta = self._load(checkpoint_id)
+        if meta is None:
+            return False, "نقطهٔ بازگشت پیدا نشد."
+        clean_rel = str(rel_path or "").strip().replace("\\", "/").lstrip("/")
+        if not clean_rel or ".." in Path(clean_rel).parts:
+            return False, "مسیر فایل معتبر نیست."
+        target = (self.root / clean_rel).resolve()
+        try:
+            target.relative_to(self.root)
+        except ValueError:
+            return False, "مسیر فایل خارج از Workspace است."
+
+        if meta.get("mode") == "git":
+            dirty_backup = self.store_dir / checkpoint_id / "dirty" / clean_rel
+            if dirty_backup.is_file():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(dirty_backup, target)
+                return True, f"فایل {clean_rel} به وضعیت قبل از شروع کار بازگردانده شد."
+            untracked_before = set(meta.get("untracked_before", []))
+            if clean_rel in (self._git_untracked() - untracked_before):
+                target.unlink(missing_ok=True)
+                return True, f"فایل جدید {clean_rel} حذف شد."
+            ref = str(meta.get("ref", "HEAD"))
+            res = _run_git(self.root, "checkout", ref, "--", clean_rel)
+            if res.returncode != 0:
+                return False, f"بازگردانی فایل ناموفق بود: {(res.stderr or res.stdout).strip()}"
+            return True, f"فایل {clean_rel} به وضعیت قبل بازگردانده شد."
+
+        files_before: dict[str, str] = meta.get("files", {})
+        snap_src = Path(meta["ref"]) / "files" / clean_rel
+        if clean_rel not in files_before:
+            if target.is_file():
+                target.unlink(missing_ok=True)
+                return True, f"فایل جدید {clean_rel} حذف شد."
+            return False, f"فایل {clean_rel} در نقطهٔ بازگشت وجود نداشت."
+        if not snap_src.is_file():
+            return False, f"نسخهٔ پشتیبان {clean_rel} پیدا نشد."
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(snap_src, target)
+        return True, f"فایل {clean_rel} بازیابی شد."

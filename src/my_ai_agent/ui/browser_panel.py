@@ -244,10 +244,12 @@ class BrowserPanel(QFrame):
                     const els = Array.from(document.querySelectorAll('a,button,input,textarea,select,[role=button]'))
                         .slice(0, 40)
                         .map((el, i) => {
-                            const txt = (el.innerText || el.value || el.placeholder || el.getAttribute('aria-label') || '').trim().slice(0, 60);
+                            const txt = (el.innerText || el.textContent || el.value || el.placeholder || el.getAttribute('aria-label') || '').trim().slice(0, 60);
                             const tag = el.tagName.toLowerCase();
                             const id = el.id ? '#' + el.id : '';
-                            return `[${i}] <${tag}${id}> ${txt}`;
+                            const name = el.getAttribute('name') ? `[name="${el.getAttribute('name')}"]` : '';
+                            const tp = (tag === 'input' && el.type) ? `(${el.type})` : '';
+                            return `[${i}] <${tag}${id}${name}${tp}> ${txt}`;
                         });
                     const body = (document.body ? document.body.innerText : '').trim().slice(0, 8000);
                     return JSON.stringify({url: location.href, title: document.title, elements: els, text: body});
@@ -276,12 +278,18 @@ class BrowserPanel(QFrame):
                 self._set_pill("عامل: کلیک…", "info")
                 t_json = json.dumps(target)
                 js = f"""(() => {{
-                    const q = {t_json};
+                    const q = {t_json}.trim();
+                    const allInteractive = Array.from(document.querySelectorAll('a,button,input,textarea,select,[role=button]'));
                     let el = null;
-                    try {{ el = document.querySelector(q); }} catch (e) {{}}
+                    const idxMatch = q.match(/^\\[?(\\d+)\\]?$/);
+                    if (idxMatch) {{
+                        el = allInteractive[parseInt(idxMatch[1], 10)] || null;
+                    }}
                     if (!el) {{
-                        const all = Array.from(document.querySelectorAll('a,button,[role=button],input[type=submit]'));
-                        el = all.find(e => (e.innerText || e.value || e.getAttribute('aria-label') || '').toLowerCase().includes(q.toLowerCase()));
+                        try {{ el = document.querySelector(q); }} catch (e) {{}}
+                    }}
+                    if (!el) {{
+                        el = allInteractive.find(e => (e.innerText || e.textContent || e.value || e.getAttribute('aria-label') || '').toLowerCase().includes(q.toLowerCase()));
                     }}
                     if (!el) return 'NOT_FOUND';
                     el.scrollIntoView({{block: 'center'}});
@@ -305,30 +313,59 @@ class BrowserPanel(QFrame):
             if action == "type":
                 selector = str(args.get("selector", "")).strip()
                 text = str(args.get("text", ""))
+                submit = bool(args.get("submit", False))
                 if not selector:
                     box["result"] = ToolResult(False, "selector is required for type.")
                     done.set()
                     return
                 self._set_pill("عامل: تایپ…", "info")
-                s_json, v_json = json.dumps(selector), json.dumps(text)
+                s_json, v_json, sub_json = json.dumps(selector), json.dumps(text), json.dumps(submit)
                 js = f"""(() => {{
-                    const el = document.querySelector({s_json});
+                    const q = {s_json}.trim();
+                    const allInteractive = Array.from(document.querySelectorAll('a,button,input,textarea,select,[role=button]'));
+                    let el = null;
+                    const idxMatch = q.match(/^\\[?(\\d+)\\]?$/);
+                    if (idxMatch) {{
+                        el = allInteractive[parseInt(idxMatch[1], 10)] || null;
+                    }}
+                    if (!el) {{
+                        try {{ el = document.querySelector(q); }} catch (e) {{}}
+                    }}
+                    if (!el) {{
+                        el = Array.from(document.querySelectorAll('input,textarea')).find(
+                            e => (e.placeholder || e.getAttribute('name') || e.getAttribute('aria-label') || '').toLowerCase().includes(q.toLowerCase())
+                        );
+                    }}
                     if (!el) return 'NOT_FOUND';
                     el.scrollIntoView({{block: 'center'}});
                     el.focus();
                     el.value = {v_json};
                     el.dispatchEvent(new Event('input', {{bubbles: true}}));
                     el.dispatchEvent(new Event('change', {{bubbles: true}}));
+                    if ({sub_json}) {{
+                        for (const evType of ['keydown', 'keypress', 'keyup']) {{
+                            el.dispatchEvent(new KeyboardEvent(evType, {{key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true}}));
+                        }}
+                        if (el.form) {{
+                            if (typeof el.form.requestSubmit === 'function') el.form.requestSubmit();
+                            else el.form.submit();
+                        }}
+                    }}
                     return 'TYPED';
                 }})()"""
 
                 def _on_type(res: Any) -> None:
-                    self._set_pill("آماده", "ok")
                     if str(res or "") == "NOT_FOUND":
+                        self._set_pill("آماده", "ok")
                         box["result"] = ToolResult(False, f"Input element not found: {selector}")
+                        done.set()
+                        return
+                    box["result"] = ToolResult(True, f"Typed into {selector}" + (" and submitted" if submit else ""), {"selector": selector, "submit": submit})
+                    if submit:
+                        QTimer.singleShot(700, lambda: (self._set_pill("آماده", "ok"), done.set()))
                     else:
-                        box["result"] = ToolResult(True, f"Typed into {selector}", {"selector": selector})
-                    done.set()
+                        self._set_pill("آماده", "ok")
+                        done.set()
 
                 self.web_view.page().runJavaScript(js, _on_type)
                 return

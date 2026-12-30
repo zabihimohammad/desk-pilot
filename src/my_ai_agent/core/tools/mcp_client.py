@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import threading
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -50,11 +52,23 @@ class McpStdioClient:
         self._req_id = 0
         self._lock = threading.Lock()
         self._initialized = False
+        self._stderr_tail: deque[str] = deque(maxlen=40)
+
+    def _kill_proc(self) -> None:
+        if self._proc is not None and self._proc.poll() is None:
+            self._proc.terminate()
+            try:
+                self._proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self._proc.kill()
+        self._proc = None
+        self._initialized = False
 
     def _ensure_started(self) -> None:
         if self._proc is not None and self._proc.poll() is None:
             return
         self._initialized = False
+        self._stderr_tail.clear()
         self._proc = subprocess.Popen(
             [self.config.command, *self.config.args],
             stdin=subprocess.PIPE,
@@ -64,7 +78,19 @@ class McpStdioClient:
             text=True,
             encoding="utf-8",
             errors="replace",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
         )
+        proc = self._proc
+
+        def _drain_stderr() -> None:
+            try:
+                if proc.stderr is not None:
+                    for line in proc.stderr:
+                        self._stderr_tail.append(line.rstrip("\r\n"))
+            except Exception:
+                pass
+
+        threading.Thread(target=_drain_stderr, daemon=True).start()
         self._initialize()
 
     def _send_raw(self, payload: dict[str, Any]) -> None:
@@ -96,7 +122,9 @@ class McpStdioClient:
         t.start()
         t.join(self.timeout)
         if "msg" not in box:
-            raise McpClientError(f"MCP server '{self.config.name}' timed out waiting for response #{expected_id}.")
+            err_hint = f" (stderr: {self._stderr_tail[-1][:160]})" if self._stderr_tail else ""
+            self._kill_proc()
+            raise McpClientError(f"MCP server '{self.config.name}' timed out waiting for response #{expected_id}{err_hint}.")
         msg = box["msg"]
         if "error" in msg and msg["error"] is not None:
             raise McpClientError(f"MCP error: {msg['error']}")
@@ -141,14 +169,7 @@ class McpStdioClient:
 
     def close(self) -> None:
         with self._lock:
-            if self._proc is not None and self._proc.poll() is None:
-                self._proc.terminate()
-                try:
-                    self._proc.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    self._proc.kill()
-            self._proc = None
-            self._initialized = False
+            self._kill_proc()
 
 
 class McpManager:
@@ -158,6 +179,7 @@ class McpManager:
         self.config_path = config_path
         self._servers: dict[str, McpServerConfig] = {}
         self._clients: dict[str, McpStdioClient] = {}
+        self._lock = threading.RLock()
         if config_path is not None:
             self.load()
 
@@ -198,17 +220,20 @@ class McpManager:
         return list(self._servers.values())
 
     def client(self, name: str) -> McpStdioClient:
-        cfg = self._servers.get(name)
-        if cfg is None or not cfg.enabled:
-            raise McpClientError(f"MCP server '{name}' is not configured or disabled.")
-        if name not in self._clients:
-            self._clients[name] = McpStdioClient(cfg)
-        return self._clients[name]
+        with self._lock:
+            cfg = self._servers.get(name)
+            if cfg is None or not cfg.enabled:
+                raise McpClientError(f"MCP server '{name}' is not configured or disabled.")
+            if name not in self._clients:
+                self._clients[name] = McpStdioClient(cfg)
+            return self._clients[name]
 
     def close_all(self) -> None:
-        for client in self._clients.values():
+        with self._lock:
+            clients = list(self._clients.values())
+            self._clients.clear()
+        for client in clients:
             client.close()
-        self._clients.clear()
 
 
 class McpListServersTool:

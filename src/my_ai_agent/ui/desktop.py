@@ -56,7 +56,7 @@ from my_ai_agent.infrastructure.providers.http_providers import (
 from my_ai_agent.infrastructure.providers.ollama_provider import OllamaProvider
 from my_ai_agent.ui.chat_renderer import render_markdown
 from my_ai_agent.infrastructure.credentials import (
-    KEYLESS_PROVIDERS, CredentialStore, CredentialStoreError, parse_legacy_env,
+    KEYLESS_PROVIDERS, PROVIDER_USERS, CredentialStore, CredentialStoreError, parse_legacy_env,
 )
 
 
@@ -1195,14 +1195,11 @@ class MainWindow(QMainWindow):
         try:
             values = parse_legacy_env(path)
             if not values:
-                QMessageBox.information(self, "کلیدی پیدا نشد", "در فایل انتخاب‌شده کلید Groq، Gemini یا Vaaya پیدا نشد.")
+                QMessageBox.information(self, "کلیدی پیدا نشد", "در فایل انتخاب‌شده کلید پشتیبانی‌شده‌ای پیدا نشد.")
                 return
-            if "groq" in values:
-                self._credentials.set("Groq", values["groq"])
-            if "gemini" in values:
-                self._credentials.set("Gemini", values["gemini"])
-            if "vaaya" in values:
-                self._credentials.set("Vaaya", values["vaaya"])
+            for display, slug in PROVIDER_USERS.items():
+                if slug in values:
+                    self._credentials.set(display, values[slug])
             self._load_saved_key()
             self._log_activity("کلیدهای پشتیبانی‌شده از فایل قدیمی به مخزن امن ویندوز منتقل شدند.")
             QMessageBox.information(self, "انتقال انجام شد", "کلیدهای موجود به Windows Credential Manager منتقل شدند. فایل .env را در بسته‌های جدید قرار نده.")
@@ -1474,10 +1471,21 @@ class MainWindow(QMainWindow):
         if not selected:
             return
         try:
+            try:
+                self._services.mcp_manager.close_all()
+                self._services.bg_tasks.stop_all()
+                self._services.browser_session.close()
+            except Exception:
+                pass
             self._workspace = Path(selected)
             self._settings.setValue("workspace", str(self._workspace))
             self._services = build_services(self._workspace)
             self._attach_ui_bridges()
+            if hasattr(self, "autonomy_combo") and self.autonomy_combo.currentData():
+                self._services.permissions.set_autonomy(AutonomyLevel(self.autonomy_combo.currentData()))
+            self._restore_extra_folders()
+            self._refresh_folders_table()
+            self._refresh_memory_and_skills()
             self._conversation_id = None
             self._history.clear()
             self.chat_view.clear()
@@ -1572,11 +1580,7 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _system_prompt() -> str:
-        return ("You are Desk Pilot, a careful desktop assistant. Be clear, practical, and never claim "
-                "to have changed files or executed actions unless a tool actually did so. You can answer "
-                "questions and use the explicit Workspace tools in the desktop app. Files are restricted "
-                "to the selected Workspace; writing requires explicit user approval. Never claim a tool "
-                "action succeeded unless its result confirms success.")
+        return ""
 
     def _new_conversation(self) -> None:
         self._services.tool_execution.clear_user_session_approvals()
@@ -1849,6 +1853,8 @@ class MainWindow(QMainWindow):
         gate["scope"] = dialog.selected_scope()
         gate["event"].set()
         self._log_activity("عملیات تأیید شد." if gate["approved"] else "عملیات رد شد.")
+        if gate["approved"] and getattr(approval, "grant_folder", ""):
+            QTimer.singleShot(250, self._refresh_folders_table)
 
     @Slot(str)
     def _on_success(self, content: str) -> None:
@@ -1867,6 +1873,7 @@ class MainWindow(QMainWindow):
         self._refresh_conversations(select_id=self._conversation_id)
         self._update_session_diff()
         self._refresh_memory_and_skills()
+        self._refresh_folders_table()
         self._notify_tray("کار Agent به پایان رسید", content[:120])
         self._log_activity("پاسخ دریافت شد؛ گفتگو و وضعیت وظیفه ذخیره شد.")
         self._refresh_resumable_tasks()
@@ -2274,7 +2281,11 @@ class MainWindow(QMainWindow):
         tool = str(payload.get("tool", ""))
         if kind == "tool_start":
             args = payload.get("arguments") or {}
-            summary = str(args.get("path") or args.get("command") or args.get("pattern") or "")
+            summary = str(
+                args.get("path") or args.get("output_path") or args.get("url")
+                or args.get("query") or args.get("target") or args.get("command")
+                or args.get("pattern") or args.get("server") or args.get("action") or ""
+            )
             self.actions_panel.start_action(tool, summary)
         elif kind == "tool_done":
             self.actions_panel.finish_action(
@@ -2454,21 +2465,17 @@ class MainWindow(QMainWindow):
         event.accept()
 
     def _revert_single_file(self, rel_path: str) -> None:
-        import subprocess
-        from my_ai_agent.core.security.process_env import sanitized_environment
+        if not self._last_checkpoint_id:
+            QMessageBox.information(self, "نقطهٔ بازگشت", "نقطهٔ بازگشتی برای این نشست وجود ندارد.")
+            return
         try:
-            proc = subprocess.run(
-                ["git", "checkout", "--", rel_path],
-                cwd=str(self._services.workspace.root),
-                env=sanitized_environment(),
-                capture_output=True, text=True, timeout=10,
-            )
-            if proc.returncode == 0:
-                self._log_activity(f"فایل {rel_path} به وضعیت قبل بازگردانده شد.")
-                diff_text = self._services.checkpoints.diff_all()
-                self.actions_panel.set_session_diff(diff_text, bool(self._last_checkpoint_id))
+            ok, msg = self._services.checkpoints.revert_file(self._last_checkpoint_id, rel_path)
+            if ok:
+                self._log_activity(msg)
+                diff_text = self._services.checkpoints.diff_since(self._last_checkpoint_id)
+                self.actions_panel.set_session_diff(diff_text, can_rollback=bool(diff_text.strip()))
             else:
-                QMessageBox.warning(self, "بازگردانی ناموفق", proc.stderr or proc.stdout or "خطا در بازگردانی فایل.")
+                QMessageBox.warning(self, "بازگردانی ناموفق", msg)
         except Exception as exc:
             QMessageBox.warning(self, "بازگردانی ناموفق", str(exc))
 

@@ -85,7 +85,7 @@ class _JsonHttpProvider:
                 raw_error = exc.read(4096).decode("utf-8", errors="replace")
             except Exception:
                 raw_error = ""
-            safe_error = raw_error.replace(self.api_key, "[REDACTED]")[:1200]
+            safe_error = (raw_error.replace(self.api_key, "[REDACTED]") if self.api_key else raw_error)[:1200]
             request_id = (exc.headers.get("x-request-id") or exc.headers.get("request-id")
                           or exc.headers.get("cf-ray"))
             error_code = None
@@ -360,8 +360,30 @@ class GroqProvider(_JsonHttpProvider):
                         if fn.get("arguments"):
                             buf["arguments"] += str(fn["arguments"])
         except urllib.error.HTTPError as exc:
-            raise ProviderRequestError(f"HTTP {exc.code}: {exc.reason}", status_code=exc.code,
-                                       retry_after=_retry_after_seconds(exc.headers)) from None
+            try:
+                raw_err = exc.read(4096).decode("utf-8", errors="replace")
+            except Exception:
+                raw_err = ""
+            safe_err = (raw_err.replace(self.api_key, "[REDACTED]") if self.api_key else raw_err)[:800]
+            err_code = None
+            detail = safe_err or str(exc.reason or "")
+            try:
+                parsed = json.loads(raw_err)
+                if isinstance(parsed, dict):
+                    err_obj = parsed.get("error")
+                    if isinstance(err_obj, dict):
+                        detail = str(err_obj.get("message") or detail)
+                        err_code = err_obj.get("code")
+                    else:
+                        err_code = parsed.get("error_code")
+            except (json.JSONDecodeError, TypeError):
+                pass
+            raise ProviderRequestError(
+                f"HTTP {exc.code}: {detail}",
+                status_code=exc.code,
+                error_code=str(err_code) if err_code else None,
+                retry_after=_retry_after_seconds(exc.headers),
+            ) from None
         except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
             reason = getattr(exc, "reason", None)
             timed_out = isinstance(exc, (TimeoutError, socket.timeout)) or isinstance(reason, (TimeoutError, socket.timeout))
@@ -553,31 +575,6 @@ class OpenRouterProvider(GroqProvider):
             raise ProviderRequestError("OpenRouter returned an unexpected models list.")
         return sorted(str(item["id"]) for item in items if isinstance(item, dict) and item.get("id"))
 
-    def generate(self, request: ModelRequest) -> ModelResponse:
-        payload: dict[str, Any] = {
-            "model": request.model, "messages": request.messages, "temperature": request.temperature,
-        }
-        if request.tools:
-            payload["tools"] = request.tools
-            payload["tool_choice"] = "auto"
-        data = self._post(f"{self.BASE_URL}/chat/completions", payload, self._auth_headers())
-        try:
-            message = data["choices"][0]["message"]
-            content = message.get("content") or ""
-        except (KeyError, IndexError, TypeError):
-            raise ProviderRequestError("OpenRouter response did not contain a valid assistant message.") from None
-        tool_calls = [
-            {"id": str(i.get("id", "")), "name": str((i.get("function") or {}).get("name", "")),
-             "arguments": (i.get("function") or {}).get("arguments", "{}")}
-            for i in (message.get("tool_calls") or [])
-        ]
-        usage = data.get("usage") or {}
-        return ModelResponse(
-            content=str(content), provider=self.name, model=request.model,
-            tool_calls=tool_calls, assistant_message=dict(message),
-            usage={k: int(v) for k, v in usage.items() if k.endswith("tokens") and isinstance(v, (int, float))},
-        )
-
     @classmethod
     def from_environment(cls) -> "OpenRouterProvider":
         key = os.getenv("OPENROUTER_API_KEY", "").strip()
@@ -612,38 +609,6 @@ class CustomOpenAIProvider(GroqProvider):
         if not isinstance(items, list):
             raise ProviderRequestError("Custom endpoint returned an unexpected models list.")
         return sorted(str(item["id"]) for item in items if isinstance(item, dict) and item.get("id"))
-
-    def generate(self, request: ModelRequest) -> ModelResponse:
-        payload: dict[str, Any] = {
-            "model": request.model, "messages": request.messages, "temperature": request.temperature,
-        }
-        if request.tools:
-            payload["tools"] = request.tools
-            payload["tool_choice"] = "auto"
-        try:
-            data = self._post(f"{self.base_url}/chat/completions", payload, self._auth_headers())
-        except ProviderRequestError as exc:
-            if exc.status_code == 400 and _has_image_parts(request.messages):
-                payload = {**payload, "messages": _strip_image_parts(request.messages)}
-                data = self._post(f"{self.base_url}/chat/completions", payload, self._auth_headers())
-            else:
-                raise
-        try:
-            message = data["choices"][0]["message"]
-            content = message.get("content") or ""
-        except (KeyError, IndexError, TypeError):
-            raise ProviderRequestError("Custom endpoint response did not contain a valid assistant message.") from None
-        tool_calls = [
-            {"id": str(i.get("id", "")), "name": str((i.get("function") or {}).get("name", "")),
-             "arguments": (i.get("function") or {}).get("arguments", "{}")}
-            for i in (message.get("tool_calls") or [])
-        ]
-        usage = data.get("usage") or {}
-        return ModelResponse(
-            content=str(content), provider=self.name, model=request.model,
-            tool_calls=tool_calls, assistant_message=dict(message),
-            usage={k: int(v) for k, v in usage.items() if k.endswith("tokens") and isinstance(v, (int, float))},
-        )
 
     @classmethod
     def from_environment(cls) -> "CustomOpenAIProvider":

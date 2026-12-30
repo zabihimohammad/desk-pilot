@@ -41,6 +41,12 @@ _COMPLEX_RE = re.compile(
     r"ارتقا|فایل|پوشه|دستور|powershell|git|pytest|python|debug|refactor|implement|architecture|patch)",
     re.I,
 )
+_MEDIUM_TOOL_RE = re.compile(
+    r"(مرورگر|وب‌سایت|وبسایت|سایت|سرچ|جستجو|جست‌وجو|گوگل|لینک|کلیک|صفحه\s*وب|در\s*وب|اینترنت|"
+    r"اتوماسیون|زمان‌بندی|زمانبندی|حافظه|مهارت|پردازنده|پروسه|اکسپلورر|سند|\.pdf|\.docx|\.xlsx|"
+    r"https?://|browser|search|website|fetch|mcp|automation|schedule|memory|skill)",
+    re.I,
+)
 _SIMPLE_RE = re.compile(
     r"^(سلام|درود|خوبی|چطوری|چه\s*خبر|ممنون|مرسی|خداحافظ|hi|hello|hey|thanks|ok|باشه|چه\s*توانایی|"
     r"خودت\s*را\s*معرفی|کی\s*هستی|ساعت|امروز)",
@@ -74,10 +80,12 @@ def heuristic_triage(prompt: str, *, is_self_dev: bool = False) -> TriageDecisio
         return TriageDecision(TaskTier.COMPLEX, "حالت توسعهٔ خود فعال است.", False)
     if _VISION_RE.search(text):
         return TriageDecision(TaskTier.VISION, "درخواست شامل بررسی یا تحلیل تصویر است.", False)
-    if len(text) <= 70 and _SIMPLE_RE.search(text) and not _COMPLEX_RE.search(text):
+    if len(text) <= 70 and _SIMPLE_RE.search(text) and not _COMPLEX_RE.search(text) and not _MEDIUM_TOOL_RE.search(text):
         return TriageDecision(TaskTier.SIMPLE, "پرسش کوتاه و محاوره‌ای است.", False)
     if _COMPLEX_RE.search(text) or len(text) >= 350 or text.count("\n") >= 4 or "```" in text:
         return TriageDecision(TaskTier.COMPLEX, "درخواست شامل کدنویسی، ابزار یا جزئیات چندمرحله‌ای است.", False)
+    if _MEDIUM_TOOL_RE.search(text):
+        return TriageDecision(TaskTier.MEDIUM, "درخواست نیازمند ابزار وب، مرورگر یا عملیات سیستمی است.", False)
     if len(text) <= 120:
         return TriageDecision(TaskTier.SIMPLE, "درخواست کوتاه و سبک است.", False)
     return TriageDecision(TaskTier.MEDIUM, "درخواست با پیچیدگی متوسط است.", False)

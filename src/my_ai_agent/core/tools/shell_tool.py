@@ -292,8 +292,14 @@ class BackgroundTaskManager:
         self._lock = threading.Lock()
 
     def start(self, command: str, cwd: str) -> str:
+        if os.name == "nt":
+            argv = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command]
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        else:
+            argv = ["sh", "-c", command]
+            creationflags = 0
         proc = subprocess.Popen(
-            ["powershell", "-NoProfile", "-Command", command],
+            argv,
             cwd=cwd,
             env=sanitized_environment(),
             stdout=subprocess.PIPE,
@@ -301,6 +307,8 @@ class BackgroundTaskManager:
             text=True,
             encoding="utf-8",
             errors="replace",
+            creationflags=creationflags,
+            start_new_session=os.name != "nt",
         )
         with self._lock:
             self._seq += 1
@@ -324,7 +332,7 @@ class BackgroundTaskManager:
         if item is None:
             return False
         if item.proc.poll() is None:
-            item.proc.terminate()
+            _kill_tree(item.proc)
             try:
                 item.proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
@@ -350,6 +358,9 @@ class StartBackgroundTaskTool:
             "Start a long-running PowerShell command in the background (servers, watchers). Destructive commands are blocked; requires approval.",
             ActionRisk.EXECUTE,
         )
+
+    def is_blocked(self, arguments: dict[str, Any]) -> str | None:
+        return check_blocked_command(str(arguments.get("command", "")))
 
     def execute(self, arguments: dict[str, Any]) -> ToolResult:
         command = str(arguments.get("command", "")).strip()

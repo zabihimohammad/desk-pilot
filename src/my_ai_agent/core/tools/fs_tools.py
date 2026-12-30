@@ -451,8 +451,9 @@ def _windows_ocr_text(path: Path) -> str:
     )
     try:
         proc = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", ps],
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         return proc.stdout.strip() if proc.returncode == 0 else ""
     except Exception:
@@ -620,6 +621,7 @@ class GitInspectTool:
             proc = subprocess.run(
                 cmd, cwd=str(cwd), env=sanitized_environment(),
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
             )
         except Exception as exc:
             return ToolResult(False, f"git {action} failed: {type(exc).__name__}: {exc}")
@@ -739,6 +741,7 @@ class VerifyProjectTool:
             proc = subprocess.run(
                 cmd, cwd=str(target), env=env,
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
             )
         except Exception as exc:
             return ToolResult(False, f"Verification ({kind}) failed to run: {type(exc).__name__}: {exc}")

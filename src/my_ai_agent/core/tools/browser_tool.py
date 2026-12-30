@@ -81,7 +81,10 @@ class BrowsePageTool:
                 "--window-size=1280,800", f"--screenshot={out_path}", url,
             ]
             try:
-                proc = subprocess.run(cmd, env=sanitized_environment(), capture_output=True, text=True, timeout=30)
+                proc = subprocess.run(
+                    cmd, env=sanitized_environment(), capture_output=True, text=True, timeout=30,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+                )
             except Exception as exc:
                 return ToolResult(False, f"Browser screenshot failed: {type(exc).__name__}: {exc}")
             if not out_path.is_file():
@@ -94,6 +97,7 @@ class BrowsePageTool:
             proc = subprocess.run(
                 cmd, env=sanitized_environment(), capture_output=True, text=True,
                 encoding="utf-8", errors="replace", timeout=30,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
             )
         except Exception as exc:
             return ToolResult(False, f"Browser inspect failed: {type(exc).__name__}: {exc}")
@@ -226,7 +230,10 @@ class InteractiveBrowserSession:
         if self.headless:
             args.append("--headless=new")
         args.append("about:blank")
-        self._proc = subprocess.Popen(args, env=sanitized_environment(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self._proc = subprocess.Popen(
+            args, env=sanitized_environment(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=(getattr(subprocess, "CREATE_NO_WINDOW", 0) if (os.name == "nt" and self.headless) else 0),
+        )
         deadline = time.monotonic() + 12.0
         while time.monotonic() < deadline:
             try:
@@ -316,7 +323,12 @@ class BrowserActionTool:
                 url = validate_public_http_url(str(arguments.get("url", "")))
                 self.session.cdp("Page.enable", {})
                 self.session.cdp("Page.navigate", {"url": url})
-                time.sleep(1.2)
+                deadline = time.monotonic() + 8.0
+                while time.monotonic() < deadline:
+                    time.sleep(0.3)
+                    state = self.session.eval_js("document.readyState + '|' + location.href") or ""
+                    if isinstance(state, str) and state.startswith("complete|") and not state.endswith("|about:blank"):
+                        break
                 title = self.session.eval_js("document.title") or ""
                 return ToolResult(True, f"Opened {url} (title: {title})", {"url": url, "title": title})
 
@@ -325,10 +337,12 @@ class BrowserActionTool:
                     const els = Array.from(document.querySelectorAll('a,button,input,textarea,select,[role=button]'))
                         .slice(0, 40)
                         .map((el, i) => {
-                            const txt = (el.innerText || el.value || el.placeholder || el.getAttribute('aria-label') || '').trim().slice(0, 60);
+                            const txt = (el.innerText || el.textContent || el.value || el.placeholder || el.getAttribute('aria-label') || '').trim().slice(0, 60);
                             const tag = el.tagName.toLowerCase();
                             const id = el.id ? '#' + el.id : '';
-                            return `[${i}] <${tag}${id}> ${txt}`;
+                            const name = el.getAttribute('name') ? `[name="${el.getAttribute('name')}"]` : '';
+                            const tp = (tag === 'input' && el.type) ? `(${el.type})` : '';
+                            return `[${i}] <${tag}${id}${name}${tp}> ${txt}`;
                         });
                     const body = (document.body ? document.body.innerText : '').trim().slice(0, 8000);
                     return JSON.stringify({url: location.href, title: document.title, elements: els, text: body});
@@ -345,16 +359,22 @@ class BrowserActionTool:
                     return ToolResult(False, "selector or text is required for click.")
                 t_json = json.dumps(target)
                 js = f"""(() => {{
-                    const q = {t_json};
+                    const q = {t_json}.trim();
+                    const allInteractive = Array.from(document.querySelectorAll('a,button,input,textarea,select,[role=button]'));
                     let el = null;
-                    try {{ el = document.querySelector(q); }} catch (e) {{}}
+                    const idxMatch = q.match(/^\\[?(\\d+)\\]?$/);
+                    if (idxMatch) {{
+                        el = allInteractive[parseInt(idxMatch[1], 10)] || null;
+                    }}
                     if (!el) {{
-                        const all = Array.from(document.querySelectorAll('a,button,[role=button],input[type=submit]'));
-                        el = all.find(e => (e.innerText || e.value || '').toLowerCase().includes(q.toLowerCase()));
+                        try {{ el = document.querySelector(q); }} catch (e) {{}}
+                    }}
+                    if (!el) {{
+                        el = allInteractive.find(e => (e.innerText || e.textContent || e.value || e.getAttribute('aria-label') || '').toLowerCase().includes(q.toLowerCase()));
                     }}
                     if (!el) return 'NOT_FOUND';
                     el.click();
-                    return 'CLICKED:' + (el.innerText || el.tagName).trim().slice(0, 60);
+                    return 'CLICKED:' + (el.innerText || el.value || el.tagName).trim().slice(0, 60);
                 }})()"""
                 res = str(self.session.eval_js(js) or "")
                 if res == "NOT_FOUND":
@@ -365,22 +385,48 @@ class BrowserActionTool:
             if action == "type":
                 selector = str(arguments.get("selector", "")).strip()
                 text = str(arguments.get("text", ""))
+                submit = bool(arguments.get("submit", False))
                 if not selector:
                     return ToolResult(False, "selector is required for type.")
-                s_json, v_json = json.dumps(selector), json.dumps(text)
+                s_json, v_json, sub_json = json.dumps(selector), json.dumps(text), json.dumps(submit)
                 js = f"""(() => {{
-                    const el = document.querySelector({s_json});
+                    const q = {s_json}.trim();
+                    const allInteractive = Array.from(document.querySelectorAll('a,button,input,textarea,select,[role=button]'));
+                    let el = null;
+                    const idxMatch = q.match(/^\\[?(\\d+)\\]?$/);
+                    if (idxMatch) {{
+                        el = allInteractive[parseInt(idxMatch[1], 10)] || null;
+                    }}
+                    if (!el) {{
+                        try {{ el = document.querySelector(q); }} catch (e) {{}}
+                    }}
+                    if (!el) {{
+                        el = Array.from(document.querySelectorAll('input,textarea')).find(
+                            e => (e.placeholder || e.getAttribute('name') || e.getAttribute('aria-label') || '').toLowerCase().includes(q.toLowerCase())
+                        );
+                    }}
                     if (!el) return 'NOT_FOUND';
                     el.focus();
                     el.value = {v_json};
                     el.dispatchEvent(new Event('input', {{bubbles: true}}));
                     el.dispatchEvent(new Event('change', {{bubbles: true}}));
+                    if ({sub_json}) {{
+                        for (const evType of ['keydown', 'keypress', 'keyup']) {{
+                            el.dispatchEvent(new KeyboardEvent(evType, {{key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true}}));
+                        }}
+                        if (el.form) {{
+                            if (typeof el.form.requestSubmit === 'function') el.form.requestSubmit();
+                            else el.form.submit();
+                        }}
+                    }}
                     return 'TYPED';
                 }})()"""
                 res = str(self.session.eval_js(js) or "")
                 if res == "NOT_FOUND":
                     return ToolResult(False, f"Input element not found: {selector}")
-                return ToolResult(True, f"Typed into {selector}", {"selector": selector})
+                if submit:
+                    time.sleep(0.8)
+                return ToolResult(True, f"Typed into {selector}" + (" and submitted" if submit else ""), {"selector": selector, "submit": submit})
 
             # screenshot
             rel = str(arguments.get("output_path", "browser_view.png")).strip() or "browser_view.png"

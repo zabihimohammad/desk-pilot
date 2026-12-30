@@ -9,9 +9,11 @@ from typing import Any
 from my_ai_agent.core.security.permissions import ActionRisk
 from my_ai_agent.core.security.workspace import Workspace, WorkspaceViolation
 from my_ai_agent.core.tools.base import ToolResult, ToolSpec
+from my_ai_agent.core.tools.desktop_tools import wrap_untrusted_data
 
 MAX_DOCUMENT_BYTES = 25_000_000
 MAX_DOC_CHARS = 30_000
+MAX_XML_MEMBER_BYTES = 30_000_000
 
 
 def _read_pdf(path: Path, start_page: int, end_page: int) -> tuple[str, dict[str, Any]]:
@@ -38,6 +40,8 @@ def _read_docx(path: Path) -> tuple[str, dict[str, Any]]:
     with zipfile.ZipFile(path, "r") as zf:
         if "word/document.xml" not in zf.namelist():
             raise ValueError("Invalid DOCX: missing word/document.xml")
+        if zf.getinfo("word/document.xml").file_size > MAX_XML_MEMBER_BYTES:
+            raise ValueError("DOCX XML member exceeds safe size limit.")
         root = ET.fromstring(zf.read("word/document.xml"))
     paras: list[str] = []
     for p in root.iter(f"{ns}p"):
@@ -56,6 +60,8 @@ def _read_xlsx(path: Path, max_rows: int = 200) -> tuple[str, dict[str, Any]]:
     with zipfile.ZipFile(path, "r") as zf:
         shared: list[str] = []
         if "xl/sharedStrings.xml" in zf.namelist():
+            if zf.getinfo("xl/sharedStrings.xml").file_size > MAX_XML_MEMBER_BYTES:
+                raise ValueError("XLSX sharedStrings XML exceeds safe size limit.")
             sroot = ET.fromstring(zf.read("xl/sharedStrings.xml"))
             for si in sroot.iter(f"{ns}si"):
                 shared.append("".join(t.text or "" for t in si.iter(f"{ns}t")))
@@ -64,6 +70,8 @@ def _read_xlsx(path: Path, max_rows: int = 200) -> tuple[str, dict[str, Any]]:
             raise ValueError("Invalid XLSX: no worksheets found")
         sections: list[str] = []
         for sname in sheet_names[:10]:
+            if zf.getinfo(sname).file_size > MAX_XML_MEMBER_BYTES:
+                raise ValueError(f"XLSX worksheet '{sname}' exceeds safe size limit.")
             sroot = ET.fromstring(zf.read(sname))
             rows_out: list[str] = []
             for r_idx, row in enumerate(sroot.iter(f"{ns}row"), 1):
@@ -136,4 +144,4 @@ class ReadDocumentTool:
         except Exception as exc:
             return ToolResult(False, f"Could not read document: {type(exc).__name__}: {exc}")
 
-        return ToolResult(True, text, {"path": relative, "format": ext.lstrip("."), **meta})
+        return ToolResult(True, wrap_untrusted_data(f"document:{relative}", text), {"path": relative, "format": ext.lstrip("."), **meta})

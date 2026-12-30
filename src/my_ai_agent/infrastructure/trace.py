@@ -35,6 +35,9 @@ TARGETS = [
 
 def _plain(value, depth: int = 0):
     if isinstance(value, str):
+        if value.startswith("data:image/") and ";base64," in value:
+            head, b64 = value.split(";base64,", 1)
+            return f"{head};base64,[{len(b64)} chars omitted]"
         return value if len(value) <= MAX_FIELD else value[:MAX_FIELD] + f"…[+{len(value) - MAX_FIELD} chars]"
     if value is None or isinstance(value, (int, float, bool)):
         return value
@@ -71,6 +74,8 @@ def _wrap(label: str, func):
             return func(self, *args, **kwargs)
         active.add(key)
         name = f"{type(self).__name__}.{func.__name__}"
+        if threading.current_thread().name in {"monitor-slow", "monitor-fast"}:
+            return func(self, *args, **kwargs)
         started = time.monotonic()
         event("start " + name, args=args, kwargs=kwargs)
         try:

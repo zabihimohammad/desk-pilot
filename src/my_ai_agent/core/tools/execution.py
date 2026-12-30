@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import difflib
+import urllib.parse
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from threading import RLock
@@ -144,9 +145,16 @@ class ToolExecutionService:
             return None
         resolved = raw.resolve(strict=False)
         lowered_parts = {p.casefold() for p in resolved.parts}
-        if lowered_parts & (Workspace.PROTECTED_NAMES | {".git", ".ssh", "windows", "system32"}):
+        forbidden_parts = Workspace.PROTECTED_NAMES | {
+            ".git", ".ssh", ".gnupg", ".aws", ".azure", ".kube",
+            "myaiagent", "windows", "system32", "syswow64",
+        }
+        if lowered_parts & forbidden_parts:
             return None
-        if any(p.casefold() in {"program files", "program files (x86)"} for p in resolved.parts):
+        lowered_seq = [p.casefold() for p in resolved.parts]
+        if any(p in {"program files", "program files (x86)", "programdata", "user data"} for p in lowered_seq):
+            return None
+        if "appdata" in lowered_seq and "roaming" in lowered_seq:
             return None
         matched = workspace._match_folder(resolved)
         if matched is not None:
@@ -185,11 +193,20 @@ class ToolExecutionService:
             for key in ("path", "output_path"):
                 if arguments.get(key) not in (None, ""):
                     checks.append((str(arguments[key]), is_write_tool))
+            if arguments.get("cwd") not in (None, ""):
+                checks.append((str(arguments["cwd"]), False))
             if arguments.get("destination") not in (None, ""):
                 checks.append((str(arguments["destination"]), True))
             if arguments.get("source") not in (None, ""):
                 op = str(arguments.get("operation", "")).lower()
                 checks.append((str(arguments["source"]), op in {"move", "rename"}))
+            if name == "open_target" and arguments.get("target") not in (None, ""):
+                raw_target = str(arguments["target"]).strip()
+                parsed_target = urllib.parse.urlparse(raw_target)
+                if not (parsed_target.scheme.lower() in {"http", "https"} and parsed_target.netloc) and not (
+                    parsed_target.scheme and len(parsed_target.scheme) > 1
+                ):
+                    checks.append((raw_target, False))
             for raw_p, needs_write in checks:
                 try:
                     workspace.resolve(raw_p, write=needs_write)
@@ -200,18 +217,31 @@ class ToolExecutionService:
                     grant_folder = candidate_dir
                     grant_write = grant_write or needs_write
 
+        enable_open_target = (
+            name == "open_target"
+            and getattr(tool, "state", None) is not None
+            and not tool.state.is_enabled()
+        )
+        cmd_pattern = rememberable_pattern(str(arguments.get("command", ""))) if name == "run_command" else ""
+
         if grant_folder:
             mode_fa = "نوشتن و ذخیره" if grant_write else "خواندن"
+            approval_risk = effective_risk if effective_risk in {ActionRisk.EXECUTE, ActionRisk.DESTRUCTIVE} else (
+                ActionRisk.WRITE if grant_write else ActionRisk.READ
+            )
             approval = PendingApproval(
                 str(uuid4()),
                 name,
                 dict(arguments),
                 f"{target} (مجوز {mode_fa} در {grant_folder})",
                 f"این عملیات برای دسترسی به مسیر خارج از Workspace نیاز به مجوز {mode_fa} در پوشه زیر دارد:\n{grant_folder}",
-                risk=(ActionRisk.WRITE if grant_write else ActionRisk.READ).value,
-                risk_explanation=RISK_EXPLANATIONS_FA.get(ActionRisk.WRITE if grant_write else ActionRisk.READ, ""),
+                risk=approval_risk.value,
+                risk_explanation=RISK_EXPLANATIONS_FA.get(approval_risk, ""),
+                diff=self._preview_diff(tool, arguments),
+                command_pattern=cmd_pattern,
                 grant_folder=grant_folder,
                 grant_write=grant_write,
+                enable_open_target=enable_open_target,
             )
             with self._lock:
                 self._pending[approval.approval_id] = approval
@@ -222,7 +252,6 @@ class ToolExecutionService:
         decision = self.policy.evaluate(
             PermissionRequest(name, effective_risk, target, tool.spec.description, in_sandbox=in_sandbox)
         )
-        cmd_pattern = rememberable_pattern(str(arguments.get("command", ""))) if name == "run_command" else ""
         with self._lock:
             granted = name in self._session_grants
             user_session_ok = name != "run_command" and name in self._user_session_tools
@@ -237,11 +266,6 @@ class ToolExecutionService:
             decision = PermissionDecision(True, False, f"pre-approved ({scope_reason})")
 
         if decision.requires_approval:
-            enable_open_target = (
-                name == "open_target"
-                and getattr(tool, "state", None) is not None
-                and not tool.state.is_enabled()
-            )
             approval = PendingApproval(
                 str(uuid4()),
                 name,
@@ -273,7 +297,7 @@ class ToolExecutionService:
     @staticmethod
     def _describe_target(arguments: dict[str, Any]) -> str:
         """A human-meaningful target for approval prompts and audit records."""
-        for key in ("path", "destination", "target", "application", "command", "build_id", "action"):
+        for key in ("path", "output_path", "destination", "target", "url", "query", "application", "command", "server", "job_id", "task_id", "build_id", "action"):
             value = arguments.get(key)
             if value not in (None, ""):
                 return str(value)[:300]
@@ -282,13 +306,7 @@ class ToolExecutionService:
     def pending_approvals(self) -> list[PendingApproval]:
         """Return defensive copies of approvals awaiting an explicit user decision."""
         with self._lock:
-            return [
-                PendingApproval(
-                    item.approval_id, item.tool_name, deepcopy(item.arguments), item.target, item.explanation,
-                    risk=item.risk, risk_explanation=item.risk_explanation, diff=item.diff, command_pattern=item.command_pattern,
-                )
-                for item in tuple(self._pending.values())
-            ]
+            return [replace(item, arguments=deepcopy(item.arguments)) for item in tuple(self._pending.values())]
 
     def approve(self, approval_id: str, *, scope: ApprovalScope = ApprovalScope.ONCE) -> ToolExecution:
         with self._lock:
