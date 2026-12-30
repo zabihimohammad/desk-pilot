@@ -319,7 +319,7 @@ class AgentEngine:
         "Relative paths refer to the active workspace; extra allowed folders obey read-only/read-write rules. "
         "Prefer code_outline + read_file_range + patch_file over rewriting whole files. For images (.png/.jpg/.webp/.bmp), use read_image. For .pdf/.docx/.xlsx use read_document. "
         "After editing code in a project, run verify_project and fix failures before finishing. "
-        "For web lookups use web_search / fetch_url / browse_page, and use browser_action (open, read, click, type, screenshot) for live interactive browsing. For git status/diff/log use git_inspect. "
+        "For background text search use web_search / fetch_url; whenever the user asks to open, browse, search, or click in the browser (\"مرورگر\", \"صفحه وب\"), use browser_action (open, read, click, type, screenshot) to operate the live embedded Browser panel inside Desk Pilot. For git status/diff/log use git_inspect. "
         "For shell work use run_command (PowerShell); read-only commands auto-run, destructive ones are blocked. "
         "Desktop tools work only when Desktop Control mode is enabled. "
         "Never claim an action succeeded unless the tool result confirms it. "

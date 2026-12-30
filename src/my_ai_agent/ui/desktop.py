@@ -681,7 +681,7 @@ class MainWindow(QMainWindow):
         self.browser_panel = BrowserPanel()
         self.browser_panel.setVisible(False)
         self.browser_panel.visibility_changed.connect(self._on_browser_panel_visibility)
-        self._services.browser_session.ui_bridge = self.browser_panel.bridge
+        self._attach_ui_bridges()
         page_row.addWidget(self.browser_panel, 90)
 
         # Pane 3 (Right): live Actions & Changes panel + Monitor sidebar
@@ -1159,6 +1159,7 @@ class MainWindow(QMainWindow):
         if candidate.exists() and candidate.is_dir():
             self._workspace = candidate
             self._services = build_services(self._workspace)
+            self._attach_ui_bridges()
             self._services.permissions.set_autonomy(AutonomyLevel(self.autonomy_combo.currentData()))
             self.workspace_label.setText(f"Workspace: {self._workspace}")
             self.workspace_tab_path.setText(str(self._workspace))
@@ -1476,6 +1477,7 @@ class MainWindow(QMainWindow):
             self._workspace = Path(selected)
             self._settings.setValue("workspace", str(self._workspace))
             self._services = build_services(self._workspace)
+            self._attach_ui_bridges()
             self._conversation_id = None
             self._history.clear()
             self.chat_view.clear()
@@ -2174,6 +2176,10 @@ class MainWindow(QMainWindow):
         dialog = CommandPaletteDialog(commands, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             dialog.execute_selected()
+
+    def _attach_ui_bridges(self) -> None:
+        if hasattr(self, "browser_panel"):
+            self._services.browser_session.ui_bridge = self.browser_panel.bridge
 
     def _toggle_browser_panel(self) -> None:
         visible = not self.browser_panel.isVisible()

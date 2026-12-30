@@ -95,3 +95,19 @@ def test_embedded_browser_panel_live_open_type_click_read_screenshot(tmp_path: P
     assert by_name["read2"].ok and "RESULT:hello-web" in by_name["read2"].content
     assert by_name["shot"].ok and (tmp_path / "shot.png").is_file()
     assert by_name["close"].ok
+
+
+@pytest.mark.skipif(not HAS_WEBENGINE, reason="PySide6-WebEngine not installed")
+def test_mainwindow_keeps_ui_bridge_after_load_settings(tmp_path: Path, monkeypatch) -> None:
+    os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--no-sandbox --disable-gpu")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from my_ai_agent.ui.desktop import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    win = MainWindow()
+    try:
+        assert win._services.browser_session.ui_bridge is win.browser_panel.bridge
+        assert win._services.browser_session.ui_bridge.is_available
+    finally:
+        win.close()
+        app.processEvents()
