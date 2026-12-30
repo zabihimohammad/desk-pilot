@@ -66,13 +66,24 @@ from my_ai_agent.core.security.workspace import WorkspaceViolation
 
 
 class DropPlainTextEdit(QPlainTextEdit):
-    """Chat composer that accepts dragged files and inserts their paths."""
+    """Chat composer that accepts dragged files and supports Enter / Ctrl+Enter to send (Shift+Enter for newline)."""
 
     files_dropped = Signal(list)
+    send_requested = Signal()
 
     def __init__(self) -> None:
         super().__init__()
         self.setAcceptDrops(True)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                super().keyPressEvent(event)
+                return
+            self.send_requested.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def dragEnterEvent(self, event) -> None:  # noqa: N802
         if event.mimeData().hasUrls():
@@ -465,6 +476,7 @@ class MainWindow(QMainWindow):
         self._last_checkpoint_id: str | None = None
         self._last_user_prompt: str = ""
         self._last_assistant_reply: str = ""
+        self._action_step_count: int = 0
         self._mini_mode = False
         self._saved_geometry = None
         self._tray_icon: QSystemTrayIcon | None = None
@@ -595,30 +607,46 @@ class MainWindow(QMainWindow):
         page_row.setContentsMargins(4, 8, 4, 4)
         page_row.setSpacing(10)
 
-        # Pane 1 (Sidebar): saved conversations + search
+        # Pane 1 (Sidebar): brand identity, saved conversations, primary navigation, and quick actions
         self.conversation_sidebar = QFrame()
         self.conversation_sidebar.setObjectName("sidebar")
-        self.conversation_sidebar.setFixedWidth(248)
+        self.conversation_sidebar.setFixedWidth(256)
         sb_layout = QVBoxLayout(self.conversation_sidebar)
-        sb_layout.setContentsMargins(8, 8, 8, 8)
-        sb_layout.setSpacing(6)
-        sb_title = QLabel("Desk Pilot")
+        sb_layout.setContentsMargins(10, 10, 10, 10)
+        sb_layout.setSpacing(5)
+        sb_title = QLabel("✦ Desk Pilot")
         sb_title.setObjectName("appTitle")
         sb_title.setToolTip(f"نسخه {__version__}")
         sb_layout.addWidget(sb_title)
+        sb_sub = QLabel(f"دستیار هوشمند دسکتاپ و وب · v{__version__}")
+        sb_sub.setObjectName("appSubtitle")
+        sb_layout.addWidget(sb_sub)
         sb_new_btn = QPushButton("＋  گفتگوی جدید")
         sb_new_btn.setObjectName("newChat")
         sb_new_btn.clicked.connect(self._new_conversation)
         sb_layout.addWidget(sb_new_btn)
         self.history_search_edit = QLineEdit()
-        self.history_search_edit.setPlaceholderText("جست‌وجو در گفتگوها…")
+        self.history_search_edit.setPlaceholderText("🔍 جست‌وجو در گفتگوها…")
         self.history_search_edit.textChanged.connect(self._filter_conversation_sidebar)
         sb_layout.addWidget(self.history_search_edit)
+        hist_sec = QLabel("گفتگوهای اخیر")
+        hist_sec.setObjectName("sidebarSection")
+        sb_layout.addWidget(hist_sec)
         self.conversation_list = QListWidget()
         self.conversation_list.itemClicked.connect(self._on_sidebar_conversation_clicked)
         sb_layout.addWidget(self.conversation_list, 1)
+        nav_sec = QLabel("بخش‌های برنامه")
+        nav_sec.setObjectName("sidebarSection")
+        sb_layout.addWidget(nav_sec)
         self.nav_buttons = []
-        for index, text in enumerate(("گفتگو", "تنظیمات", "توسعهٔ Agent", "فایل‌ها و Workspace", "فعالیت‌ها و وظایف")):
+        nav_items = (
+            "💬  گفتگو",
+            "⚙  تنظیمات",
+            "🚀  توسعهٔ Agent",
+            "📁  فایل‌ها و Workspace",
+            "📊  فعالیت‌ها و وظایف",
+        )
+        for index, text in enumerate(nav_items):
             nav = QPushButton(text)
             nav.setObjectName("nav")
             nav.setCheckable(True)
@@ -626,12 +654,15 @@ class MainWindow(QMainWindow):
             nav.clicked.connect(lambda _=False, i=index: self._show_page(i))
             sb_layout.addWidget(nav)
             self.nav_buttons.append(nav)
-        grant = QPushButton("＋ دسترسی به پوشه")
+        quick_sec = QLabel("دسترسی سریع")
+        quick_sec.setObjectName("sidebarSection")
+        sb_layout.addWidget(quick_sec)
+        grant = QPushButton("📂  افزودن پوشهٔ مجاز")
         grant.setObjectName("nav")
         grant.setToolTip("Agent می‌تواند فایل‌های این پوشه را پیدا کند و بخواند (فقط‌خواندنی)")
         grant.clicked.connect(lambda: self._add_allowed_folder(FolderAccessMode.READ_ONLY))
         sb_layout.addWidget(grant)
-        open_log = QPushButton("باز کردن پوشهٔ لاگ")
+        open_log = QPushButton("📋  باز کردن پوشهٔ لاگ")
         open_log.setObjectName("nav")
         open_log.clicked.connect(
             lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(configure_logging().parent))))
@@ -655,13 +686,13 @@ class MainWindow(QMainWindow):
         bar_row = QHBoxLayout()
         bar_row.setSpacing(6)
         bar_row.addWidget(self.model_bar, 1)
-        self.browser_toggle_button = QPushButton("مرورگر")
+        self.browser_toggle_button = QPushButton("🌐 مرورگر")
         self.browser_toggle_button.setObjectName("monitorToggle")
         self.browser_toggle_button.setCheckable(True)
         self.browser_toggle_button.setToolTip("نمایش / پنهان‌کردن پنل مرورگر وب داخلی")
         self.browser_toggle_button.clicked.connect(self._toggle_browser_panel)
         bar_row.addWidget(self.browser_toggle_button)
-        self.actions_toggle_button = QPushButton("اقدامات")
+        self.actions_toggle_button = QPushButton("⚡ اقدامات")
         self.actions_toggle_button.setObjectName("monitorToggle")
         self.actions_toggle_button.setCheckable(True)
         self.actions_toggle_button.setToolTip("نمایش / پنهان‌کردن پنل اقدامات و تغییرات")
@@ -912,9 +943,10 @@ class MainWindow(QMainWindow):
         composer_layout.setContentsMargins(10, 8, 10, 8)
         self.prompt_edit = DropPlainTextEdit()
         self.prompt_edit.files_dropped.connect(self._on_files_dropped)
-        self.prompt_edit.setMinimumHeight(56)
-        self.prompt_edit.setMaximumHeight(114)
-        self.prompt_edit.setPlaceholderText("پیامت را بنویس یا فایل را اینجا رها کن (Drag & Drop)…  (Ctrl+K برای فرمان‌های سریع)")
+        self.prompt_edit.send_requested.connect(self._on_enter_send)
+        self.prompt_edit.setMinimumHeight(58)
+        self.prompt_edit.setMaximumHeight(118)
+        self.prompt_edit.setPlaceholderText("پیامت را بنویس یا فایل را اینجا رها کن…  (Enter برای ارسال · Shift+Enter خط جدید · Ctrl+K فرمان‌ها)")
         self.prompt_edit.setObjectName("promptEdit")
         composer_layout.addWidget(self.prompt_edit)
 
@@ -937,7 +969,6 @@ class MainWindow(QMainWindow):
         actions.addWidget(self.dev_mode_button)
         self.desktop_mode_button = QPushButton("کنترل دسکتاپ: خاموش")
         self.desktop_mode_button.setCheckable(True)
-        self.desktop_mode_button.setMinimumWidth(190)
         self.desktop_mode_button.setToolTip("به‌صورت پیش‌فرض خاموش است. فقط وقتی روشن شود Agent اجازهٔ کار با پنجره‌ها، اسکرین‌شات، کلیپ‌بورد و کلیک/تایپ دارد.")
         self.desktop_mode_button.clicked.connect(self._toggle_desktop_control)
         actions.addWidget(self.desktop_mode_button)
@@ -969,10 +1000,13 @@ class MainWindow(QMainWindow):
         self.quick_provider.setModel(self.provider_combo.model())
         self.quick_provider.textActivated.connect(self.provider_combo.setCurrentText)
         self.provider_combo.currentTextChanged.connect(self.quick_provider.setCurrentText)
-        actions.addWidget(self.quick_provider)
-        actions.addWidget(self.quick_model)
+        self.quick_provider.hide()
+        self.quick_model.hide()
+        composer_hint = QLabel("Enter ارسال · Shift+Enter خط جدید")
+        composer_hint.setObjectName("composerHint")
         actions.addStretch(1)
-        self.emergency_stop_button = QPushButton("توقف اضطراری")
+        actions.addWidget(composer_hint)
+        self.emergency_stop_button = QPushButton("⛔  توقف اضطراری")
         self.emergency_stop_button.setObjectName("stopButton")
         self.emergency_stop_button.setToolTip("توقف فوری همه‌چیز و خاموش‌کردن کنترل دسکتاپ (Ctrl+Shift+Esc)")
         self.emergency_stop_button.clicked.connect(self._emergency_stop)
@@ -985,22 +1019,68 @@ class MainWindow(QMainWindow):
         actions.addWidget(self.stop_button)
         self.stop_button.hide()
         self.stop_button.installEventFilter(self)
-        self.run_button = QPushButton("📨 ارسال")
+        self.run_button = QPushButton("ارسال  ➤")
         self.run_button.setObjectName("runButton")
-        self.run_button.setToolTip("ارسال")
+        self.run_button.setMinimumHeight(36)
+        self.run_button.setMinimumWidth(102)
+        self.run_button.setToolTip("ارسال پیام (Enter)")
         self.run_button.clicked.connect(self._start_agent)
         actions.addWidget(self.run_button)
         composer_layout.addLayout(actions)
         self.progress = ProgressIndicator()
         chat_layout.addWidget(self.progress)
         chat_layout.addWidget(composer_box)
+
+        # Welcome Hero + 4 Quick-Starter Prompt Cards (shown when chat is empty to eliminate blank-canvas friction)
+        self.welcome_hero = QFrame()
+        self.welcome_hero.setObjectName("welcomeHero")
+        hero_layout = QVBoxLayout(self.welcome_hero)
+        hero_layout.setContentsMargins(16, 20, 16, 12)
+        hero_layout.setSpacing(6)
+        hero_layout.addStretch(1)
         self.greeting = QLabel("امروز روی چه چیزی کار کنیم؟")
         self.greeting.setObjectName("greeting")
         self.greeting.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        chat_layout.insertWidget(1, self.greeting)
+        hero_layout.addWidget(self.greeting)
+        greeting_sub = QLabel("یک نمونهٔ آماده را انتخاب کن، فایلت را رها کن یا درخواستت را در کادر پایین بنویس")
+        greeting_sub.setObjectName("greetingSub")
+        greeting_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        greeting_sub.setWordWrap(True)
+        hero_layout.addWidget(greeting_sub)
+
+        cards_grid = QGridLayout()
+        cards_grid.setSpacing(10)
+        starters = [
+            (
+                "🌐  وب‌گردی و جست‌وجوی زنده\nمرورگر داخلی، سرچ و بررسی صفحات وب",
+                "در مرورگر داخلی سایت duckduckgo.com را باز کن و وضعیت آب و هوای مشهد را جست‌وجو کن",
+            ),
+            (
+                "📂  تحلیل فایل‌ها، اسناد و تصاویر\nخواندن PDF، Word، Excel و متن عکس",
+                "فایل‌ها و پوشه‌های موجود در دسکتاپم را لیست کن و دسته‌بندی‌شان را بگو",
+            ),
+            (
+                "💻  کدنویسی و بررسی پروژه\nنقشهٔ کد، ویرایش امن با Diff و تست",
+                "نقشهٔ فایل‌ها و ساختار پروژهٔ فعلی Workspace را بررسی کن و توضیح بده",
+            ),
+            (
+                "⚡  اتوماسیون و مدیریت سیستم\nمنابع ویندوز، PowerShell و کار دوره‌ای",
+                "وضعیت پردازنده، حافظهٔ رم و فضای دیسک سیستمم را بررسی کن و خلاصه بده",
+            ),
+        ]
+        for idx, (card_label, starter_prompt) in enumerate(starters):
+            card_btn = QPushButton(card_label)
+            card_btn.setObjectName("starterCard")
+            card_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            card_btn.clicked.connect(lambda _=False, p=starter_prompt: self._use_starter_prompt(p))
+            cards_grid.addWidget(card_btn, idx // 2, idx % 2)
+        hero_layout.addLayout(cards_grid)
+        hero_layout.addStretch(1)
+
+        chat_layout.insertWidget(1, self.welcome_hero)
         self._chat_layout = chat_layout
         self._bottom_space = QWidget()
-        chat_layout.addWidget(self._bottom_space, 2)
+        chat_layout.addWidget(self._bottom_space, 0)
         self.chat_view.textChanged.connect(self._sync_start_screen)
 
         self.workspace_label = QLabel(f"Workspace: {self._workspace}")
@@ -1016,12 +1096,24 @@ class MainWindow(QMainWindow):
             watched.setVisible(watched.isEnabled())
         return super().eventFilter(watched, event)
 
+    def _use_starter_prompt(self, prompt: str) -> None:
+        self.prompt_edit.setPlainText(prompt)
+        self.prompt_edit.setFocus()
+        cursor = self.prompt_edit.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        self.prompt_edit.setTextCursor(cursor)
+
+    def _on_enter_send(self) -> None:
+        if self.run_button.isEnabled() and self.prompt_edit.toPlainText().strip():
+            self._start_agent()
+
     def _sync_start_screen(self) -> None:
         empty = not self.chat_view.toPlainText().strip()
+        self.welcome_hero.setVisible(empty)
         self.greeting.setVisible(empty)
-        self._bottom_space.setVisible(empty)
+        self._bottom_space.setVisible(False)
         self.chat_view.setVisible(not empty)
-        self._chat_layout.setStretchFactor(self.greeting, 1 if empty else 0)
+        self._chat_layout.setStretchFactor(self.welcome_hero, 1 if empty else 0)
 
     @Slot(str, str, str)
     def _show_route_progress(self, _kind: str, _target: str, text: str) -> None:
@@ -1076,13 +1168,14 @@ class MainWindow(QMainWindow):
         self.chat_view.setFont(chat_font)
         self.setStyleSheet(PANEL_STYLE + APP_STYLE)
         self._sync_start_screen()
-        circles = [self.run_button, self.stop_button, self.palette_button, self.mini_mode_button,
+        circles = [self.stop_button, self.palette_button, self.mini_mode_button,
                    *self.findChildren(QPushButton, "round")]
         for button in circles:
-            # size is set in QSS too: a stylesheet min-width would override setFixedSize
-            look = "" if button is self.run_button else "background: #2b2e35;"
-            button.setStyleSheet("QPushButton { min-width: 36px; max-width: 36px; min-height: 36px; "
-                                 "max-height: 36px; border-radius: 18px; padding: 0; " + look + "}")
+            button.setStyleSheet(
+                "QPushButton { min-width: 36px; max-width: 36px; min-height: 36px; "
+                "max-height: 36px; border-radius: 18px; padding: 0; background: #1e2433; border: 1px solid #2b3448; }"
+                "QPushButton:hover { background: #283146; border-color: #3f4e6e; }"
+            )
 
     def _provider_changed(self, name: str) -> None:
         default_model = {"Groq": GroqProvider.DEFAULT_MODEL, "Gemini": GeminiProvider.DEFAULT_MODEL,
@@ -1388,26 +1481,31 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "ادامهٔ وظیفه ناموفق بود", str(exc))
 
     def _append_chat_message(self, role: str, content: str) -> None:
-        """Render conversation turns as readable chat bubbles instead of terminal lines."""
-        labels = {"user": "شما", "assistant": "Desk Pilot", "system": "وضعیت اتصال",
-                  "tool": "نتیجهٔ ابزار", "error": "خطا"}
-        label = labels.get(role, "Desk Pilot")
-        # Persian reads right-to-left: every bubble starts at the right edge; roles differ by colour.
-        palette = {
-            "user": ("#262930", "#f1f2f4", "right"),
-            "assistant": ("#141518", "#e8e9ec", "right"),
-            "system": ("#1d1f24", "#b9bcc4", "right"),
-            "tool": ("#1d1f24", "#b9bcc4", "right"),
-            "error": ("#4a2630", "#ffe4e6", "right"),
+        """Render conversation turns with clear visual distinction between user, assistant, system, and error cards."""
+        labels = {
+            "user": "👤  شما",
+            "assistant": "✦  Desk Pilot",
+            "system": "ℹ  گزارش سیستم",
+            "tool": "🛠  خروجی ابزار",
+            "error": "⚠  خطا",
         }
-        background, foreground, alignment = palette.get(role, palette["assistant"])
+        label = labels.get(role, "✦  Desk Pilot")
+        palette = {
+            "user": ("#1b2845", "#f1f5f9", "#93c5fd", "86%"),
+            "assistant": ("#151a24", "#e6eaf2", "#6ee7b7", "95%"),
+            "system": ("#171c28", "#cbd5e1", "#94a3b8", "94%"),
+            "tool": ("#161b26", "#cbd5e1", "#93c5fd", "94%"),
+            "error": ("#351923", "#ffe4e6", "#fda4af", "94%"),
+        }
+        background, foreground, header_color, width = palette.get(role, palette["assistant"])
         rendered_content = render_markdown(str(content))
         bubble = (
-            f'<table dir="rtl" width="92%" align="{alignment}" cellspacing="0" cellpadding="0">'
-            f'<tr><td dir="rtl" align="right" style="padding:5px 2px 3px 2px;color:#8b8e96;font-size:10pt;font-weight:600">{label}</td></tr>'
-            f'<tr><td dir="rtl" align="right" bgcolor="{background}" style="padding:13px 16px;border-radius:14px;'
-            f'color:{foreground};font-size:11pt;line-height:1.65">{rendered_content}</td></tr>'
-            f'<tr><td height="12"></td></tr></table><br>'
+            f'<table dir="rtl" width="{width}" align="right" cellspacing="0" cellpadding="0">'
+            f'<tr><td dir="rtl" align="right" style="padding:6px 4px 4px 4px;color:{header_color};'
+            f'font-size:9.5pt;font-weight:700">{label}</td></tr>'
+            f'<tr><td dir="rtl" align="right" bgcolor="{background}" style="padding:14px 18px;border-radius:16px;'
+            f'color:{foreground};font-size:11pt;line-height:1.75">{rendered_content}</td></tr>'
+            f'<tr><td height="10"></td></tr></table><br>'
         )
         cursor = self.chat_view.textCursor()
         cursor.movePosition(QTextCursor.MoveOperation.End)
@@ -1637,6 +1735,8 @@ class MainWindow(QMainWindow):
         except Exception:
             self._last_checkpoint_id = None
         self.actions_panel.clear()
+        self._action_step_count = 0
+        self.actions_toggle_button.setText("⚡ اقدامات")
         self.stream_preview.clear()
         self.stream_preview.setVisible(False)
         self._services.desktop_control.set_preview_callback(self._on_desktop_preview)
@@ -1997,6 +2097,12 @@ class MainWindow(QMainWindow):
 
     def _toggle_monitor_panel(self) -> None:
         expanded = not self.monitor_panel.isVisible()
+        if expanded and self.width() < 1520:
+            if hasattr(self, "actions_panel") and self.actions_panel.isVisible():
+                self.actions_panel.setVisible(False)
+                self.actions_toggle_button.setChecked(False)
+            if hasattr(self, "browser_panel") and self.browser_panel.isVisible():
+                self.browser_panel.setVisible(False)
         self._apply_panel_visibility(expanded)
         self._monitor_config.panel_expanded = expanded
         self._settings.setValue("monitor/config", self._monitor_config.to_json())
@@ -2195,11 +2301,23 @@ class MainWindow(QMainWindow):
     def _on_browser_panel_visibility(self, visible: bool) -> None:
         if hasattr(self, "browser_toggle_button"):
             self.browser_toggle_button.setChecked(visible)
-        if visible and not self.isMaximized() and self.width() < 1260:
-            self.resize(max(self.width(), 1260), self.height())
+        if visible:
+            if self.width() < 1520:
+                if hasattr(self, "monitor_panel") and self.monitor_panel.isVisible():
+                    self._apply_panel_visibility(False)
+                if hasattr(self, "actions_panel") and self.actions_panel.isVisible():
+                    self.actions_panel.setVisible(False)
+                    self.actions_toggle_button.setChecked(False)
+            if not self.isMaximized() and self.width() < 1260:
+                self.resize(max(self.width(), 1260), self.height())
 
     def _toggle_actions_panel(self) -> None:
         visible = not self.actions_panel.isVisible()
+        if visible and self.width() < 1520:
+            if hasattr(self, "browser_panel") and self.browser_panel.isVisible():
+                self.browser_panel.setVisible(False)
+            if hasattr(self, "monitor_panel") and self.monitor_panel.isVisible():
+                self._apply_panel_visibility(False)
         self.actions_panel.setVisible(visible)
         self.actions_toggle_button.setChecked(visible)
 
@@ -2280,6 +2398,8 @@ class MainWindow(QMainWindow):
         kind = payload.get("kind")
         tool = str(payload.get("tool", ""))
         if kind == "tool_start":
+            self._action_step_count += 1
+            self.actions_toggle_button.setText(f"⚡ اقدامات ({self._action_step_count})")
             args = payload.get("arguments") or {}
             summary = str(
                 args.get("path") or args.get("output_path") or args.get("url")

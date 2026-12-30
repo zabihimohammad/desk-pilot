@@ -61,22 +61,32 @@ def render_markdown(content: str) -> str:
     rendered = _MARKDOWN.render(prepared)
     # Qt's rich-text engine honours `dir`/`align` on each block, not a CSS direction on a wrapper,
     # so every block-level element is made right-to-left explicitly. Code stays left-to-right.
-    rendered = rendered.replace("<table>", '<table dir="rtl" align="right" style="border-collapse:collapse;width:100%;margin:10px 0;">')
-    rendered = rendered.replace("<th>", '<th dir="rtl" align="right" style="border:1px solid #3d414b;padding:7px 10px;background:#262930;">')
-    rendered = rendered.replace("<td>", '<td dir="rtl" align="right" style="border:1px solid #3d414b;padding:7px 10px;">')
-    rendered = re.sub(r"<(p|ul|ol|li|blockquote|h[1-6])(?=[\s>])", r'<\1 dir="rtl" align="right"', rendered)
+    rendered = rendered.replace("<table>", '<table dir="rtl" align="right" style="border-collapse:collapse;width:100%;margin:10px 0;background:#121620;border-radius:8px;">')
+    rendered = rendered.replace("<th>", '<th dir="rtl" align="right" style="border:1px solid #283145;padding:8px 11px;background:#1b2232;color:#93c5fd;font-weight:700;">')
+    rendered = rendered.replace("<td>", '<td dir="rtl" align="right" style="border:1px solid #232b3c;padding:7px 11px;color:#e2e8f0;">')
+    rendered = rendered.replace(
+        "<blockquote>",
+        '<blockquote dir="rtl" align="right" style="border-right:3px solid #3b82f6;background:#141a26;margin:8px 0;padding:8px 12px;color:#cbd5e1;">',
+    )
+    rendered = re.sub(r"<(p|ul|ol|li|h[1-6])(?=[\s>])", r'<\1 dir="rtl" align="right"', rendered)
     # Fenced code arrives as <pre><code class="language-x">; the whole opening tag must be replaced,
     # otherwise the leftover  class="language-x">  would be printed as visible text.
-    rendered = re.sub(r'<pre><code(?:\s+class="[^"]*")?>',
-                      '<pre dir="ltr" align="left" style="white-space:pre-wrap;background:#0f1012;padding:12px;border-radius:8px;"><code dir="ltr">',
-                      rendered)
-    rendered = rendered.replace("<code>", '<code dir="ltr">')
     rendered = re.sub(
-        r"(?<![\"'>/\\])([A-Za-z]:\\[^\s<\"']+\.[A-Za-z0-9]{1,8})",
-        lambda m: f'<a href="file:///{m.group(1).replace(chr(92), "/")}" style="color:#6ea8ff;">{m.group(1)}</a>',
+        r'<pre><code(?:\s+class="[^"]*")?>',
+        '<pre dir="ltr" align="left" style="white-space:pre-wrap;background:#0b0e14;border:1px solid #232a3b;padding:12px 14px;border-radius:10px;color:#e2e8f0;"><code dir="ltr">',
         rendered,
     )
+    rendered = rendered.replace(
+        "<code>",
+        '<code dir="ltr" style="background:#1e2638;color:#93c5fd;padding:1px 5px;border-radius:4px;font-family:Consolas,monospace;">',
+    )
+    rendered = re.sub(
+        r"(?<![\"'>/\\])([A-Za-z]:\\[^\s<\"']+\.[A-Za-z0-9]{1,8})",
+        lambda m: f'<a href="file:///{m.group(1).replace(chr(92), "/")}" style="color:#60a5fa;text-decoration:none;">{m.group(1)}</a>',
+        rendered,
+    )
+    rendered = rendered.replace("<a href=", '<a style="color:#60a5fa;" href=')
     for key, html_image in replacements.items():
         rendered = rendered.replace(key, html_image)
     return ('<div dir="rtl" align="right" style="font-family:Vazirmatn,Tahoma,Arial,Segoe UI,sans-serif;'
-            'line-height:1.75;">' + rendered + '</div>')
+            'line-height:1.8;">' + rendered + '</div>')

@@ -86,8 +86,8 @@ class ActionsPanel(QFrame):
     def __init__(self) -> None:
         super().__init__()
         self.setObjectName("monitorPanel")
-        self.setMinimumWidth(290)
-        self.setMaximumWidth(400)
+        self.setMinimumWidth(316)
+        self.setMaximumWidth(410)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(10, 10, 10, 10)
         outer.setSpacing(8)

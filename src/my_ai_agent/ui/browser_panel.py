@@ -52,7 +52,7 @@ class QtBrowserBridge(QObject):
 
     @property
     def is_available(self) -> bool:
-        return HAS_WEBENGINE and self._panel.web_view is not None
+        return HAS_WEBENGINE
 
     def execute(self, action: str, arguments: dict[str, Any], workspace: Workspace) -> ToolResult:
         if not self.is_available:
@@ -142,32 +142,40 @@ class BrowserPanel(QFrame):
         self.progress_bar.setVisible(False)
         outer.addWidget(self.progress_bar)
 
-        self.web_view = QWebEngineView(self) if HAS_WEBENGINE else None
-        if self.web_view is not None:
-            self.web_view.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-            self.back_btn.clicked.connect(self.web_view.back)
-            self.forward_btn.clicked.connect(self.web_view.forward)
-            self.reload_btn.clicked.connect(self.web_view.reload)
-            self.home_btn.clicked.connect(lambda: self.navigate_to(DEFAULT_HOME_URL))
-            self.web_view.urlChanged.connect(lambda u: self.url_edit.setText(u.toString()))
-            self.web_view.loadStarted.connect(self._on_load_started)
-            self.web_view.loadProgress.connect(self.progress_bar.setValue)
-            self.web_view.loadFinished.connect(self._on_load_finished)
-            outer.addWidget(self.web_view, 1)
-        else:
+        self._outer = outer
+        self.web_view = None
+        if not HAS_WEBENGINE:
             fallback = QLabel("QtWebEngine در این محیط نصب نیست.")
             fallback.setWordWrap(True)
             outer.addWidget(fallback, 1)
 
         self.bridge = QtBrowserBridge(self)
 
+    def _ensure_web_view(self) -> None:
+        if not HAS_WEBENGINE or self.web_view is not None:
+            return
+        self.web_view = QWebEngineView(self)
+        self.web_view.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.back_btn.clicked.connect(self.web_view.back)
+        self.forward_btn.clicked.connect(self.web_view.forward)
+        self.reload_btn.clicked.connect(self.web_view.reload)
+        self.home_btn.clicked.connect(lambda: self.navigate_to(DEFAULT_HOME_URL))
+        self.web_view.urlChanged.connect(lambda u: self.url_edit.setText(u.toString()))
+        self.web_view.loadStarted.connect(self._on_load_started)
+        self.web_view.loadProgress.connect(self.progress_bar.setValue)
+        self.web_view.loadFinished.connect(self._on_load_finished)
+        self._outer.addWidget(self.web_view, 1)
+
     def setVisible(self, visible: bool) -> None:
+        if visible:
+            self._ensure_web_view()
         super().setVisible(visible)
         if visible and self.web_view is not None and not self.web_view.url().toString():
             self.navigate_to(DEFAULT_HOME_URL)
         self.visibility_changed.emit(visible)
 
     def navigate_to(self, raw_input: str) -> None:
+        self._ensure_web_view()
         if self.web_view is None:
             return
         url = normalize_address_input(raw_input)
@@ -200,7 +208,9 @@ class BrowserPanel(QFrame):
         done: threading.Event = payload["done"]
         box: dict[str, Any] = payload["box"]
 
-        if self.web_view is None:
+        if action != "close":
+            self._ensure_web_view()
+        if self.web_view is None and action != "close":
             box["result"] = ToolResult(False, "Embedded WebEngine browser is not available.")
             done.set()
             return
