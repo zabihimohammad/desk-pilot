@@ -1787,7 +1787,7 @@ class MainWindow(QMainWindow):
         )
         excluded: set[str] = set()
         if not self._services.desktop_control.is_enabled():
-            excluded |= {"list_windows", "capture_screenshot", "desktop_clipboard", "open_target", "desktop_input"}
+            excluded |= {"list_windows", "capture_screenshot", "desktop_clipboard", "desktop_input"}
         if self._dev_build_id is None:
             excluded |= {
                 "prepare_self_upgrade", "write_upgrade_file", "replace_in_upgrade_file",

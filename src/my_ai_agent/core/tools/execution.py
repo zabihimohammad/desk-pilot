@@ -14,6 +14,7 @@ from my_ai_agent.core.application.models import AppEvent
 from my_ai_agent.core.security.permissions import (
     ActionRisk, PermissionDecision, PermissionPolicy, PermissionRequest, RISK_EXPLANATIONS_FA,
 )
+from my_ai_agent.core.security.workspace import FolderAccessMode, Workspace, WorkspaceViolation
 from my_ai_agent.core.tools.base import ToolResult
 from my_ai_agent.core.tools.registry import ToolRegistry
 from my_ai_agent.core.tools.shell_tool import rememberable_pattern
@@ -36,6 +37,9 @@ class PendingApproval:
     risk_explanation: str = ""
     diff: str = ""
     command_pattern: str = ""
+    grant_folder: str = ""
+    grant_write: bool = False
+    enable_open_target: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +137,30 @@ class ToolExecutionService:
                     return ""
         return ""
 
+    @staticmethod
+    def _resolve_grant_folder(workspace: Workspace, raw_path: str, *, write: bool) -> str | None:
+        raw = Path(raw_path).expanduser()
+        if ".." in raw.parts or not raw.is_absolute():
+            return None
+        resolved = raw.resolve(strict=False)
+        lowered_parts = {p.casefold() for p in resolved.parts}
+        if lowered_parts & (Workspace.PROTECTED_NAMES | {".git", ".ssh", "windows", "system32"}):
+            return None
+        if any(p.casefold() in {"program files", "program files (x86)"} for p in resolved.parts):
+            return None
+        matched = workspace._match_folder(resolved)
+        if matched is not None:
+            folder, _ = matched
+            if write and folder.mode == FolderAccessMode.READ_ONLY:
+                return str(folder.path)
+            return None
+        cur = resolved if resolved.is_dir() else resolved.parent
+        while not cur.exists() and cur != cur.parent:
+            cur = cur.parent
+        if not cur.is_dir() or cur == cur.parent:
+            return None
+        return str(cur)
+
     def request(self, name: str, arguments: dict[str, Any]) -> ToolExecution:
         tool = self.tools.get(name)
         target = self._describe_target(arguments)
@@ -144,20 +172,52 @@ class ToolExecutionService:
                 self.events.publish(AppEvent("tool.blocked", payload={"tool": name, "target": target, "reason": blocked_reason}))
                 return ToolExecution("denied", result=ToolResult(False, blocked_reason, {"blocked": True}))
 
-        # Validate workspace paths before even creating an approval request.
-        workspace = getattr(tool, "workspace", None)
-        if workspace is not None:
-            is_write_tool = tool.spec.risk in {ActionRisk.WRITE, ActionRisk.DESTRUCTIVE}
-            if "path" in arguments and arguments["path"] not in (None, ""):
-                workspace.resolve(str(arguments["path"]), write=is_write_tool)
-            if "destination" in arguments and arguments["destination"] not in (None, ""):
-                workspace.resolve(str(arguments["destination"]), write=True)
-            if "source" in arguments and arguments["source"] not in (None, ""):
-                op = str(arguments.get("operation", "")).lower()
-                workspace.resolve(str(arguments["source"]), write=(op in {"move", "rename"}))
-
         risk_fn = getattr(tool, "effective_risk", None)
         effective_risk: ActionRisk = risk_fn(arguments) if callable(risk_fn) else tool.spec.risk
+
+        # Validate workspace paths; if outside/read-only (and safe), ask user for folder access right here.
+        workspace = getattr(tool, "workspace", None)
+        grant_folder = ""
+        grant_write = False
+        if workspace is not None:
+            is_write_tool = effective_risk in {ActionRisk.WRITE, ActionRisk.DESTRUCTIVE}
+            checks: list[tuple[str, bool]] = []
+            for key in ("path", "output_path"):
+                if arguments.get(key) not in (None, ""):
+                    checks.append((str(arguments[key]), is_write_tool))
+            if arguments.get("destination") not in (None, ""):
+                checks.append((str(arguments["destination"]), True))
+            if arguments.get("source") not in (None, ""):
+                op = str(arguments.get("operation", "")).lower()
+                checks.append((str(arguments["source"]), op in {"move", "rename"}))
+            for raw_p, needs_write in checks:
+                try:
+                    workspace.resolve(raw_p, write=needs_write)
+                except WorkspaceViolation:
+                    candidate_dir = self._resolve_grant_folder(workspace, raw_p, write=needs_write)
+                    if candidate_dir is None:
+                        raise
+                    grant_folder = candidate_dir
+                    grant_write = grant_write or needs_write
+
+        if grant_folder:
+            mode_fa = "نوشتن و ذخیره" if grant_write else "خواندن"
+            approval = PendingApproval(
+                str(uuid4()),
+                name,
+                dict(arguments),
+                f"{target} (مجوز {mode_fa} در {grant_folder})",
+                f"این عملیات برای دسترسی به مسیر خارج از Workspace نیاز به مجوز {mode_fa} در پوشه زیر دارد:\n{grant_folder}",
+                risk=(ActionRisk.WRITE if grant_write else ActionRisk.READ).value,
+                risk_explanation=RISK_EXPLANATIONS_FA.get(ActionRisk.WRITE if grant_write else ActionRisk.READ, ""),
+                grant_folder=grant_folder,
+                grant_write=grant_write,
+            )
+            with self._lock:
+                self._pending[approval.approval_id] = approval
+            self.events.publish(AppEvent("tool.approval_requested", payload={"approval_id": approval.approval_id, "tool": name, "target": approval.target, "risk": approval.risk}))
+            return ToolExecution("awaiting_approval", approval=approval)
+
         in_sandbox = self._is_in_sandbox(tool, arguments)
         decision = self.policy.evaluate(
             PermissionRequest(name, effective_risk, target, tool.spec.description, in_sandbox=in_sandbox)
@@ -177,6 +237,11 @@ class ToolExecutionService:
             decision = PermissionDecision(True, False, f"pre-approved ({scope_reason})")
 
         if decision.requires_approval:
+            enable_open_target = (
+                name == "open_target"
+                and getattr(tool, "state", None) is not None
+                and not tool.state.is_enabled()
+            )
             approval = PendingApproval(
                 str(uuid4()),
                 name,
@@ -187,6 +252,7 @@ class ToolExecutionService:
                 risk_explanation=RISK_EXPLANATIONS_FA.get(effective_risk, ""),
                 diff=self._preview_diff(tool, arguments),
                 command_pattern=cmd_pattern,
+                enable_open_target=enable_open_target,
             )
             with self._lock:
                 self._pending[approval.approval_id] = approval
@@ -230,28 +296,47 @@ class ToolExecutionService:
         if approval is None:
             return ToolExecution("denied", result=ToolResult(False, "Approval is missing, expired, or already used."))
         tool = self.tools.get(approval.tool_name)
-        # Revalidate at approval time: the filesystem may have changed since the request.
         workspace = getattr(tool, "workspace", None)
-        is_write_tool = tool.spec.risk in {ActionRisk.WRITE, ActionRisk.DESTRUCTIVE}
-        if workspace is not None and "path" in approval.arguments and approval.arguments["path"] not in (None, ""):
-            workspace.resolve(str(approval.arguments["path"]), write=is_write_tool)
-        if workspace is not None and "destination" in approval.arguments and approval.arguments["destination"] not in (None, ""):
-            workspace.resolve(str(approval.arguments["destination"]), write=True)
-
-        if workspace is not None and approval.arguments.get("source") not in (None, ""):
-            moving = str(approval.arguments.get("operation", "")).lower() in {"move", "rename"}
-            workspace.resolve(str(approval.arguments["source"]), write=moving)
+        prev_folder_mode: FolderAccessMode | None = None
+        had_folder = False
+        if workspace is not None and approval.grant_folder:
+            grant_path = Path(approval.grant_folder).resolve(strict=False)
+            for existing in workspace.allowed_folders():
+                if existing.path == grant_path:
+                    had_folder = True
+                    prev_folder_mode = existing.mode
+                    break
+            workspace.add_folder(
+                grant_path,
+                FolderAccessMode.READ_WRITE if approval.grant_write else FolderAccessMode.READ_ONLY,
+            )
+        else:
+            # Revalidate at approval time: the filesystem may have changed since the request.
+            is_write_tool = (
+                (getattr(tool, "effective_risk", None) or (lambda _a: tool.spec.risk))(approval.arguments)
+                in {ActionRisk.WRITE, ActionRisk.DESTRUCTIVE}
+            )
+            if workspace is not None and "path" in approval.arguments and approval.arguments["path"] not in (None, ""):
+                workspace.resolve(str(approval.arguments["path"]), write=is_write_tool)
+            if workspace is not None and "output_path" in approval.arguments and approval.arguments["output_path"] not in (None, ""):
+                workspace.resolve(str(approval.arguments["output_path"]), write=is_write_tool)
+            if workspace is not None and "destination" in approval.arguments and approval.arguments["destination"] not in (None, ""):
+                workspace.resolve(str(approval.arguments["destination"]), write=True)
+            if workspace is not None and approval.arguments.get("source") not in (None, ""):
+                moving = str(approval.arguments.get("operation", "")).lower() in {"move", "rename"}
+                workspace.resolve(str(approval.arguments["source"]), write=moving)
 
         risk_fn = getattr(tool, "effective_risk", None)
         effective_risk: ActionRisk = risk_fn(approval.arguments) if callable(risk_fn) else tool.spec.risk
-        decision = self.policy.evaluate(PermissionRequest(
-            approval.tool_name, effective_risk, approval.target, tool.spec.description
-        ))
-        if not decision.requires_approval:
-            self.events.publish(AppEvent("tool.approval_failed", payload={"approval_id": approval_id, "tool": approval.tool_name, "reason": "policy_changed"}))
-            return ToolExecution("denied", result=ToolResult(False, "Approval policy changed; request the operation again."))
+        if not approval.grant_folder:
+            decision = self.policy.evaluate(PermissionRequest(
+                approval.tool_name, effective_risk, approval.target, tool.spec.description
+            ))
+            if not decision.requires_approval:
+                self.events.publish(AppEvent("tool.approval_failed", payload={"approval_id": approval_id, "tool": approval.tool_name, "reason": "policy_changed"}))
+                return ToolExecution("denied", result=ToolResult(False, "Approval policy changed; request the operation again."))
 
-        if scope == ApprovalScope.SESSION and approval.tool_name != "run_command":
+        if scope == ApprovalScope.SESSION and approval.tool_name != "run_command" and not approval.grant_folder:
             with self._lock:
                 self._user_session_tools.add(approval.tool_name)
         elif scope == ApprovalScope.COMMAND_PATTERN and approval.command_pattern:
@@ -259,12 +344,24 @@ class ToolExecutionService:
                 self._user_command_patterns.add(approval.command_pattern)
 
         self.events.publish(AppEvent("tool.execution_started", payload={"tool": approval.tool_name, "target": approval.target, "risk": effective_risk.value, "approved": True, "scope": scope.value}))
+        temp_desktop_enabled = False
+        if approval.enable_open_target and getattr(tool, "state", None) is not None and not tool.state.is_enabled():
+            tool.state.set_enabled(True)
+            temp_desktop_enabled = True
         try:
             result = tool.execute(approval.arguments)
         except Exception as exc:
             self.events.publish(AppEvent("tool.execution_failed", payload={"tool": approval.tool_name, "target": approval.target, "error_type": type(exc).__name__, "approval_id": approval_id}))
             self.events.publish(AppEvent("tool.approval_resolved", payload={"approval_id": approval_id, "tool": approval.tool_name, "approved": True, "ok": False}))
             raise
+        finally:
+            if temp_desktop_enabled:
+                tool.state.set_enabled(False)
+            if workspace is not None and approval.grant_folder and scope == ApprovalScope.ONCE:
+                if had_folder and prev_folder_mode is not None:
+                    workspace.add_folder(approval.grant_folder, prev_folder_mode)
+                elif not had_folder:
+                    workspace.remove_folder(approval.grant_folder)
         self.events.publish(AppEvent("tool.approval_resolved", payload={"approval_id": approval_id, "tool": approval.tool_name, "approved": True, "ok": result.ok, "scope": scope.value}))
         self.events.publish(AppEvent("tool.executed", payload={"tool": approval.tool_name, "target": approval.target, "ok": result.ok}))
         return ToolExecution("completed", result=result)

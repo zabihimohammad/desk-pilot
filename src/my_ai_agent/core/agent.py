@@ -50,7 +50,7 @@ _GROUP_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "عکس", "تصویر", "اسکرین", ".png", ".jpg", ".jpeg", ".webp", ".bmp", "image", "photo", "picture",
         "find", "read", "list", ".pdf", ".docx", ".xlsx", ".csv", "کد", "اسکریپت", "ویرایش", "پچ", "ذخیره کن", "ذخیره",
         "پیدا کن", "جستجو", "جست‌وجو", "حذف", "سطل", "کپی", "جابجا", "تغییر نام", "ساختار",
-        "بساز", "بسازی", "برام بساز", "دسکتاپ", "دکستاپ",
+        "بساز", "بسازی", "برام بساز", "دسکتاپ", "دکستاپ", "باز کن پوشه", "اکسپلورر",
         "file", "folder", "dir", "read file", "write file", "edit file", "patch", "grep", "glob",
         "search file", "rename", "move file", "copy file", "delete file", "trash", "save",
         ".py", ".txt", ".md", ".json", ".toml", "workspace", "repo", "project", "write_file",
@@ -127,6 +127,9 @@ def select_tool_names_for_prompt(
             continue
         if any(keyword in effective_text for keyword in keywords):
             selected |= TOOL_GROUPS[group_name]
+
+    if "open_target" in available and any(p in text for p in ("باز کن پوشه", "خود پوشه", "اکسپلورر", "open folder", "explorer")):
+        selected.add("open_target")
 
     if selected and (len(text) >= 220 or text.count("\n") >= 3) and "update_plan" in available:
         selected.add("update_plan")
